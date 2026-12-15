@@ -14,6 +14,8 @@ PYTHON_INSTALL_DIR=${PYTHON_INSTALL_DIR:-}
 BUILD_JOBS=${BUILD_JOBS:-}
 BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
 CUDA_TEST_MODE=auto
+ENABLE_CUPO=${NONBONDED_ENABLE_CUPO:-off}
+CUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR:-}
 BUILD_PYTHON=on
 RUN_TESTS=on
 CMAKE_EXTRA_ARGS=()
@@ -35,13 +37,17 @@ Options:
   --jobs N                Number of parallel build jobs.
   --build-type TYPE       CMake build type. Defaults to Release.
   --cuda-tests MODE       Run CUDA tests: auto, on, or off.
+  --enable-cupo           Enable the optional CuPO CUDA backend (requires
+                          CUDA Toolkit >= 13.1 and CuPO runtime).
+  --cupo-runtime-dir PATH CuPO runtime root (implies --enable-cupo).
   --no-python             Do not build or install the Python wrapper.
   --skip-tests            Do not run C++ or Python smoke tests.
   -h, --help              Show this help message.
 
 Environment equivalents:
   OPENMM_DIR, CMAKE_INSTALL_PREFIX, BUILD_DIR, PYTHON_EXECUTABLE,
-  PYTHON_INSTALL_DIR, BUILD_JOBS, and CMAKE_BUILD_TYPE.
+  PYTHON_INSTALL_DIR, BUILD_JOBS, CMAKE_BUILD_TYPE, NONBONDED_ENABLE_CUPO,
+  and CUPO_RUNTIME_DIR.
 EOF
 }
 
@@ -59,6 +65,16 @@ normalize_mode() {
     esac
 }
 
+normalize_bool() {
+    case "$1" in
+        on|ON|yes|YES|true|TRUE|1) echo on ;;
+        off|OFF|no|NO|false|FALSE|0) echo off ;;
+        *) die "expected on or off; got '$1'" ;;
+    esac
+}
+
+ENABLE_CUPO=$(normalize_bool "${ENABLE_CUPO}")
+
 while (($#)); do
     case "$1" in
         --openmm-dir) (($# >= 2)) || die "$1 requires a path"; OPENMM_DIR=$2; shift 2 ;;
@@ -69,6 +85,8 @@ while (($#)); do
         --jobs) (($# >= 2)) || die "$1 requires a positive integer"; BUILD_JOBS=$2; shift 2 ;;
         --build-type) (($# >= 2)) || die "$1 requires a value"; BUILD_TYPE=$2; shift 2 ;;
         --cuda-tests) (($# >= 2)) || die "$1 requires auto, on, or off"; CUDA_TEST_MODE=$(normalize_mode "$2"); shift 2 ;;
+        --enable-cupo) ENABLE_CUPO=on; shift ;;
+        --cupo-runtime-dir) (($# >= 2)) || die "$1 requires a path"; CUPO_RUNTIME_DIR=$2; ENABLE_CUPO=on; shift 2 ;;
         --no-python) BUILD_PYTHON=off; shift ;;
         --skip-tests) RUN_TESTS=off; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -133,9 +151,13 @@ CMAKE_ARGS=(
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}"
     -DOPENMM_DIR="${OPENMM_DIR}"
+    -DNONBONDED_ENABLE_CUPO="$([[ "${ENABLE_CUPO}" == on ]] && echo ON || echo OFF)"
     -DBUILD_TESTING="$([[ "${RUN_TESTS}" == on ]] && echo ON || echo OFF)"
     -DNONBONDED_BUILD_PYTHON_WRAPPERS="$([[ "${BUILD_PYTHON}" == on ]] && echo ON || echo OFF)"
 )
+if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+    CMAKE_ARGS+=("-DCUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR}")
+fi
 if [[ "${BUILD_PYTHON}" == on ]]; then
     CMAKE_ARGS+=(
         "-DPython3_EXECUTABLE=${PYTHON_EXECUTABLE}"
@@ -152,6 +174,7 @@ echo "  Prefix:      ${INSTALL_PREFIX}"
 echo "  Build:       ${BUILD_DIR}"
 echo "  Python:      ${BUILD_PYTHON}"
 echo "  CUDA build:  required"
+echo "  CuPO:        ${ENABLE_CUPO}"
 echo "  CUDA tests:  ${CUDA_TEST_VALUE}"
 
 cmake "${CMAKE_ARGS[@]}"
@@ -160,7 +183,7 @@ if [[ "${RUN_TESTS}" == on ]]; then
     if [[ "${CUDA_TEST_VALUE}" == ON ]]; then
         ctest --test-dir "${BUILD_DIR}" --output-on-failure
     else
-        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E Cuda
+        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E "Cuda|CUDA"
     fi
 fi
 cmake --install "${BUILD_DIR}"
@@ -169,10 +192,14 @@ if [[ "${RUN_TESTS}" == on && "${BUILD_PYTHON}" == on ]]; then
     unset OPENMM_PLUGIN_DIR
     export PERTURB_NONBONDED_PLUGIN_DIR="${INSTALL_PREFIX}/lib/plugins"
     export PERTURB_NONBONDED_SMOKE_LOAD_CUDA="$([[ "${CUDA_TEST_VALUE}" == ON ]] && echo 1 || echo 0)"
+    EXTRA_LIB_DIRS="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins"
+    if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+        EXTRA_LIB_DIRS="${EXTRA_LIB_DIRS}:${CUPO_RUNTIME_DIR}/lib:${CUPO_RUNTIME_DIR}/lib64"
+    fi
     if [[ "$(uname -s)" == Darwin ]]; then
-        export DYLD_LIBRARY_PATH="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${DYLD_LIBRARY_PATH:-}"
+        export DYLD_LIBRARY_PATH="${EXTRA_LIB_DIRS}:${DYLD_LIBRARY_PATH:-}"
     else
-        export LD_LIBRARY_PATH="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${LD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="${EXTRA_LIB_DIRS}:${LD_LIBRARY_PATH:-}"
     fi
     "${PYTHON_EXECUTABLE}" -m PerturbNonbondedPlugin.testPluginInstallation
 fi

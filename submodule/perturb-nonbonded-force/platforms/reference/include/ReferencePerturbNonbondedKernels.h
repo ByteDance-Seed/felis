@@ -158,6 +158,7 @@ public:
 private:
     void computeParameters(OpenMM::ContextImpl& context);
     void computePerturbParameters(OpenMM::ContextImpl& context);
+    void updateLambdaSchedules(const PerturbNonbondedForce& force);
 
     int numParticles, num14;
     std::vector<std::vector<int> > bonded14IndexArray;
@@ -193,7 +194,9 @@ private:
     double lambdaA_vdw_old = 0.0, lambdaB_vdw_old = 0.0;
     double rest2_scale_old = 0.0;
 
-    bool updatePerturbParamsFlag;
+    bool useLambdaSchedules = false;
+    std::map<std::string, std::vector<double> > lambdaSchedules;
+    bool updatePerturbParamsFlag = true;
     bool useDispersionCorrection = false;
 };
 

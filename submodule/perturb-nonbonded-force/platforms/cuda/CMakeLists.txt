@@ -5,88 +5,103 @@
 # Modifications copyright (c) 2026 Bytedance Ltd. and/or its affiliates
 # SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 
-#---------------------------------------------------
-# OpenMM PerturbNonbonded Plugin CUDA Platform
-#----------------------------------------------------
+# Both backends are linked into one plugin; dispatch is per force.
+# CuPO owns its pair/mesh kernels. OMM retains the OpenMM CUDA/PME path.
+set(PERTURB_CUDA_LIBRARY_NAME PerturbNonbondedForceCUDA)
+set(SHARED_CUDA_TARGET ${PERTURB_CUDA_LIBRARY_NAME})
 
-# Collect up information about the version of the OpenMM library we're building
-# and make it available to the code so it can be built into the binaries.
+if(NONBONDED_ENABLE_CUPO)
+    set(CUPO_RUNTIME_DIR "$ENV{CUPO_RUNTIME_DIR}" CACHE PATH
+        "CuPO installation/source root (include/ and lib/ or build/), or its build directory")
+    if(NOT TARGET Cupo::Runtime)
+        if(CupoRuntime_DIR OR NOT CUPO_RUNTIME_DIR)
+            find_package(CupoRuntime REQUIRED CONFIG)
+        else()
+            find_path(CUPO_RUNTIME_INCLUDE_DIR cupo/dspace.h
+                PATHS "${CUPO_RUNTIME_DIR}/include" "${CUPO_RUNTIME_DIR}/../include"
+                NO_DEFAULT_PATH REQUIRED)
+            find_library(CUPO_RUNTIME_LIBRARY NAMES cupo
+                PATHS "${CUPO_RUNTIME_DIR}/lib" "${CUPO_RUNTIME_DIR}/lib64"
+                      "${CUPO_RUNTIME_DIR}/build" "${CUPO_RUNTIME_DIR}"
+                NO_DEFAULT_PATH REQUIRED)
+            add_library(Cupo::Runtime SHARED IMPORTED)
+            set_target_properties(Cupo::Runtime PROPERTIES
+                IMPORTED_LOCATION "${CUPO_RUNTIME_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${CUPO_RUNTIME_INCLUDE_DIR}")
+        endif()
+    endif()
+    if(NOT TARGET Cupo::Runtime)
+        message(FATAL_ERROR "The CuPO package must provide the Cupo::Runtime target")
+    endif()
+endif()
 
-SET(PERTURB_CUDA_LIBRARY_NAME PerturbNonbondedForceCUDA)
-
-SET(SHARED_CUDA_TARGET ${PERTURB_CUDA_LIBRARY_NAME})
-
-# These are all the places to search for header files which are
-# to be part of the API.
-SET(API_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/internal")
-
-# Locate header files.
-SET(API_INCLUDE_FILES)
-FOREACH(dir ${API_INCLUDE_DIRS})
-    FILE(GLOB fullpaths ${dir}/*.h)
-    SET(API_INCLUDE_FILES ${API_INCLUDE_FILES} ${fullpaths})
-ENDFOREACH(dir)
-
-# collect up source files
-SET(SOURCE_FILES) # empty
-SET(SOURCE_INCLUDE_FILES)
-
-SET(OPENMM_SOURCE_SUBDIRS .)
-FOREACH(subdir ${OPENMM_SOURCE_SUBDIRS})
-    FILE(GLOB_RECURSE src_files  ${CMAKE_CURRENT_SOURCE_DIR}/${subdir}/src/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/${subdir}/${subdir}/src/*.c)
-    FILE(GLOB incl_files ${CMAKE_CURRENT_SOURCE_DIR}/${subdir}/src/*.h)
-    SET(SOURCE_FILES         ${SOURCE_FILES}         ${src_files})   #append
-    SET(SOURCE_INCLUDE_FILES ${SOURCE_INCLUDE_FILES} ${incl_files})
-ENDFOREACH(subdir)
-
-
-INCLUDE_DIRECTORIES(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-INCLUDE_DIRECTORIES(BEFORE ${CMAKE_SOURCE_DIR}/platforms/cuda/include)
-INCLUDE_DIRECTORIES(BEFORE ${CMAKE_SOURCE_DIR}/platforms/cuda/src)
-INCLUDE_DIRECTORIES(BEFORE ${CMAKE_BINARY_DIR}/platforms/cuda/src)
-
-SET(CUDA_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src)
-SET(CUDA_SOURCE_CLASS CudaPerturbNonbondedKernelSources)
-SET(CUDA_KERNELS_CPP ${CMAKE_CURRENT_BINARY_DIR}/src/${CUDA_SOURCE_CLASS}.cpp)
-SET(CUDA_KERNELS_H ${CMAKE_CURRENT_BINARY_DIR}/src/${CUDA_SOURCE_CLASS}.h)
-SET(SOURCE_FILES ${SOURCE_FILES} ${CUDA_KERNELS_CPP} ${CUDA_KERNELS_H})
-INCLUDE_DIRECTORIES(BEFORE ${CMAKE_CURRENT_BINARY_DIR}/src)
-
-# Create the library
-
-INCLUDE_DIRECTORIES(${CUDA_TOOLKIT_INCLUDE})
-
-FILE(GLOB CUDA_KERNELS ${CUDA_SOURCE_DIR}/kernels/*.cu)
-ADD_CUSTOM_COMMAND(OUTPUT ${CUDA_KERNELS_CPP} ${CUDA_KERNELS_H}
+set(CUDA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(CUDA_SOURCE_CLASS CudaPerturbNonbondedKernelSources)
+set(CUDA_KERNELS_CPP "${CMAKE_CURRENT_BINARY_DIR}/src/${CUDA_SOURCE_CLASS}.cpp")
+set(CUDA_KERNELS_H "${CMAKE_CURRENT_BINARY_DIR}/src/${CUDA_SOURCE_CLASS}.h")
+file(GLOB LEGACY_CUDA_KERNELS CONFIGURE_DEPENDS "${CUDA_SOURCE_DIR}/kernels/*.cu")
+add_custom_command(OUTPUT "${CUDA_KERNELS_CPP}" "${CUDA_KERNELS_H}"
     COMMAND ${CMAKE_COMMAND}
-    ARGS -D CUDA_SOURCE_DIR=${CUDA_SOURCE_DIR} -D CUDA_KERNELS_CPP=${CUDA_KERNELS_CPP} -D CUDA_KERNELS_H=${CUDA_KERNELS_H} -D CUDA_SOURCE_CLASS=${CUDA_SOURCE_CLASS} -P ${CMAKE_SOURCE_DIR}/platforms/cuda/EncodeCUDAFiles.cmake
-    DEPENDS ${CUDA_KERNELS}
-)
-SET_SOURCE_FILES_PROPERTIES(${CUDA_KERNELS_CPP} ${CUDA_KERNELS_H} PROPERTIES GENERATED TRUE)
+        -D CUDA_SOURCE_DIR=${CUDA_SOURCE_DIR}
+        -D CUDA_KERNELS_CPP=${CUDA_KERNELS_CPP}
+        -D CUDA_KERNELS_H=${CUDA_KERNELS_H}
+        -D CUDA_SOURCE_CLASS=${CUDA_SOURCE_CLASS}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/EncodeCUDAFiles.cmake"
+    DEPENDS ${LEGACY_CUDA_KERNELS}
+        "${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.cpp.in"
+        "${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.h.in"
+        "${CMAKE_CURRENT_SOURCE_DIR}/EncodeCUDAFiles.cmake")
+set_source_files_properties("${CUDA_KERNELS_CPP}" "${CUDA_KERNELS_H}" PROPERTIES GENERATED TRUE)
 
-ADD_LIBRARY(${SHARED_CUDA_TARGET} SHARED ${SOURCE_FILES} ${SOURCE_INCLUDE_FILES} ${API_INCLUDE_FILES})
+set(_PERTURB_CUDA_SOURCES
+    src/CudaPerturbNonbondedKernels.cpp
+    "${CUDA_KERNELS_CPP}" "${CUDA_KERNELS_H}"
+    src/CudaPerturbNonbondedKernelFactory.cpp)
+if(NONBONDED_ENABLE_CUPO)
+    list(APPEND _PERTURB_CUDA_SOURCES
+        src/CudaCupoPerturbNonbondedKernels.cpp
+        src/CupoGraphExecutor.cpp
+        src/CupoChargePreparer.cpp)
+endif()
 
-TARGET_LINK_LIBRARIES(${SHARED_CUDA_TARGET} ${CUDA_LIBRARIES})
-TARGET_LINK_LIBRARIES(${SHARED_CUDA_TARGET} OpenMM)
-TARGET_LINK_LIBRARIES(${SHARED_CUDA_TARGET} OpenMMCUDA)
-TARGET_LINK_LIBRARIES(${SHARED_CUDA_TARGET} ${PERTURB_LIBRARY_NAME})
-SET_TARGET_PROPERTIES(${SHARED_CUDA_TARGET} PROPERTIES
-    COMPILE_FLAGS "-DOPENMM_BUILDING_SHARED_LIBRARY ${EXTRA_COMPILE_FLAGS}"
-    LINK_FLAGS "${EXTRA_COMPILE_FLAGS}"
+add_library(${SHARED_CUDA_TARGET} SHARED ${_PERTURB_CUDA_SOURCES})
+target_include_directories(${SHARED_CUDA_TARGET} BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/src")
+target_compile_features(${SHARED_CUDA_TARGET} PRIVATE cxx_std_17)
+target_compile_definitions(${SHARED_CUDA_TARGET} PRIVATE OPENMM_BUILDING_SHARED_LIBRARY)
+target_link_libraries(${SHARED_CUDA_TARGET} PRIVATE
+    ${SHARED_PERTURB_TARGET} OpenMM OpenMMCUDA
+    CUDA::cudart CUDA::cuda_driver)
+
+set(_PERTURB_INSTALL_RPATH
+    "${_PERTURB_ORIGIN};${_PERTURB_ORIGIN}/..;${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins")
+if(NONBONDED_ENABLE_CUPO)
+    target_compile_definitions(${SHARED_CUDA_TARGET} PRIVATE PERTURB_ENABLE_CUPO)
+    target_link_libraries(${SHARED_CUDA_TARGET} PRIVATE Cupo::Runtime)
+    list(APPEND _PERTURB_INSTALL_RPATH "$<TARGET_FILE_DIR:Cupo::Runtime>")
+endif()
+list(APPEND _PERTURB_INSTALL_RPATH "$<TARGET_FILE_DIR:CUDA::cudart>")
+
+# Installed plugins find their sibling OpenMMCUDA, the API in ../, and the
+# external runtime. Do not propagate link directories automatically: a
+# toolkit-only build may link the CUDA driver stub, which must not be loaded.
+set_target_properties(${SHARED_CUDA_TARGET} PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
-    INSTALL_RPATH "$ORIGIN;$ORIGIN/..;${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins")
-IF (APPLE)
-    SET_TARGET_PROPERTIES(${SHARED_CUDA_TARGET} PROPERTIES LINK_FLAGS "-F/Library/Frameworks -framework CUDA ${EXTRA_COMPILE_FLAGS}")
-ENDIF (APPLE)
+    BUILD_RPATH "${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins"
+    INSTALL_RPATH "${_PERTURB_INSTALL_RPATH}"
+    INSTALL_RPATH_USE_LINK_PATH FALSE)
+if(APPLE)
+    target_compile_options(${SHARED_CUDA_TARGET} PRIVATE -stdlib=libc++)
+    target_link_options(${SHARED_CUDA_TARGET} PRIVATE -stdlib=libc++)
+endif()
+install(TARGETS ${SHARED_CUDA_TARGET}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/plugins
+    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/plugins
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/plugins)
 
-INSTALL(TARGETS ${SHARED_CUDA_TARGET} DESTINATION ${CMAKE_INSTALL_LIBDIR}/plugins)
-# Ensure that links to the main CUDA library will be resolved.
-IF (APPLE)
-    SET(CUDA_LIBRARY libOpenMMCUDA.dylib)
-    INSTALL(CODE "EXECUTE_PROCESS(COMMAND install_name_tool -change ${CUDA_LIBRARY} @loader_path/${CUDA_LIBRARY} ${CMAKE_INSTALL_PREFIX}/lib/plugins/lib${SHARED_CUDA_TARGET}.dylib)")
-ENDIF (APPLE)
-
-IF(BUILD_TESTING)
-    ADD_SUBDIRECTORY(tests)
-ENDIF()
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

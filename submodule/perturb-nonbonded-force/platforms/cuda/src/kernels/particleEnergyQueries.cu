@@ -507,6 +507,7 @@ KERNEL void interpolatePmePotentialAtPositions(
                 for (int iz = 0; iz < PME_ORDER; iz++) {
                     int zindex = gridIndex.z+iz;
                     zindex -= (zindex >= GRID_SIZE_Z ? GRID_SIZE_Z : 0);
+                    // Inverse R2C FFT output is packed real, not interleaved complex.
                     potential += data[ix].x*data[iy].y*data[iz].z*pmeGrid[ybase+zindex];
                 }
             }
@@ -565,6 +566,7 @@ KERNEL void computePmeReciprocalAtomicEnergies(
                 for (int iz = 0; iz < PME_ORDER; iz++) {
                     int zindex = gridIndex.z+iz;
                     zindex -= (zindex >= GRID_SIZE_Z ? GRID_SIZE_Z : 0);
+                    // Inverse R2C FFT output is packed real, not interleaved complex.
                     potential += data[ix].x*data[iy].y*data[iz].z*pmeGrid[ybase+zindex];
                 }
             }

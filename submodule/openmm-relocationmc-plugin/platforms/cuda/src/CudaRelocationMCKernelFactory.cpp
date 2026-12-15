@@ -13,36 +13,30 @@ using namespace OpenMM;
 using namespace OpenMM::RelocationMCPlugin;
 using namespace std;
 
-namespace {
-void registerRelocationMCFactories(Platform& platform) {
-    CudaRelocationMCKernelFactory* factory = new CudaRelocationMCKernelFactory();
-    platform.registerKernelFactory(CalcRelocationMCKernel::Name(), factory);
-}
-}
-
 extern "C" OPENMM_EXPORT void registerPlatforms() {
 }
 
 extern "C" OPENMM_EXPORT void registerKernelFactories() {
     try {
+        int argc = 0;
+        vector<char**> argv = {NULL};
         Platform& platform = Platform::getPlatformByName("CUDA");
-        registerRelocationMCFactories(platform);
+        CudaRelocationMCKernelFactory* factory = new CudaRelocationMCKernelFactory();
+        platform.registerKernelFactory(CalcRelocationMCKernel::Name(), factory);
     }
-    catch (const std::exception&) {
+    catch (std::exception ex) {
         // Ignore
     }
 }
 
 extern "C" OPENMM_EXPORT void registerRelocationMCCudaKernelFactories() {
-    Platform* platform;
     try {
-        platform = &Platform::getPlatformByName("CUDA");
+        Platform::getPlatformByName("CUDA");
     }
     catch (...) {
-        platform = new CudaPlatform();
-        Platform::registerPlatform(platform);
+        Platform::registerPlatform(new CudaPlatform());
     }
-    registerRelocationMCFactories(*platform);
+    registerKernelFactories();
 }
 
 KernelImpl* CudaRelocationMCKernelFactory::createKernelImpl(std::string name, const Platform& platform, ContextImpl& context) const {

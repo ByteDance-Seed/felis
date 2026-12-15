@@ -48,6 +48,11 @@ public:
     static std::string Name() {
         return "CalcPerturbNonbondedForce";
     }
+    // Distinct registered names prevent one backend replacing the other's
+    // global factory. Both implementations share this kernel interface.
+    static std::string CuPOName() {
+        return "CalcCupoPerturbNonbondedForce";
+    }
     enum PerturbNonbondedMethod {
         NoCutoff = 0,
         CutoffNonPeriodic = 1,

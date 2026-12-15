@@ -37,7 +37,7 @@ extern "C" OPENMM_EXPORT void registerPerturbNonbondedReferenceKernelFactories()
 OpenMM::ReferencePlatform platform;
 
 void initializeTests(int argc, char** argv) { 
-    OpenMM::ReferencePerturbNonbondedKernelFactory* factory = new OpenMM::ReferencePerturbNonbondedKernelFactory();
+    ReferencePerturbNonbondedKernelFactory* factory = new ReferencePerturbNonbondedKernelFactory();
     platform.registerKernelFactory(PerturbNonbondedPlugin::CalcPerturbNonbondedForceKernel::Name(), factory);
 }
 

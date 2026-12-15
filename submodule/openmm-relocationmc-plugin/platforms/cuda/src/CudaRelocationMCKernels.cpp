@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: CC-BY-NC-4.0
 
 #include "CudaRelocationMCKernels.h"
+#include "OMMShadowContext.h"
+#include <chrono>
 #include "CudaRelocationMCKernelSources.h"
 #include "openmm/cuda/CudaKernelSources.h"
 #include "openmm/OpenMMException.h"
@@ -271,10 +273,25 @@ CudaCalcRelocationMCKernel::CudaCalcRelocationMCKernel(string name, const Platfo
 }
 
 CudaCalcRelocationMCKernel::~CudaCalcRelocationMCKernel() {
+    ContextSelector selector(cu);
+    shadow.reset();
 }
 
 void CudaCalcRelocationMCKernel::initialize(const System& system, const RelocationMC& mc, ContextImpl& context) {
     ContextSelector selector(cu);
+    if (mc.getUseOMMShadowContext()) {
+        for (ForceImpl* force : context.getForceImpls()) {
+            auto* candidate = dynamic_cast<PerturbNonbondedForceImpl*>(force);
+            if (candidate) {
+                if (nonbonded) throw OpenMMException("RelocationMC requires exactly one PerturbNonbondedForce.");
+                nonbonded = candidate;
+            }
+        }
+        if (!nonbonded) throw OpenMMException("RelocationMC shadow requires a PerturbNonbondedForce.");
+        shadow.reset(new OMMShadowContext(context, mc, *nonbonded));
+        return; // no direct query arrays or PME resources in the main Context
+    }
+
     temperature = mc.getTemperature();
     sphereRadius = mc.getSphereRadius();
     numCandidateSites = mc.getNumCandidateSitesPerExchange();
@@ -340,6 +357,8 @@ void CudaCalcRelocationMCKernel::initialize(const System& system, const Relocati
     if (nonbonded == nullptr)
         throw OpenMMException("RelocationMC requires a PerturbNonbondedForce in the System.");
     const PerturbNonbondedForce& nonbondedOwner = nonbonded->getOwner();
+    if (nonbondedOwner.getBackend() != PerturbNonbondedForce::OMM)
+        throw OpenMMException("RelocationMC requires the PerturbNonbondedForce OMM backend; CuPO requires explicit useOMMShadowContext.");
     if (nonbondedOwner.getNonbondedMethod() != PerturbNonbondedForce::PME)
         throw OpenMMException("RelocationMC candidate queries require PerturbNonbondedForce::PME.");
     int pmeGridX, pmeGridY, pmeGridZ;
@@ -618,6 +637,18 @@ bool CudaCalcRelocationMCKernel::isCandidateDecisionValid(float selectedCandidat
 ExchangeResult CudaCalcRelocationMCKernel::attemptExchange(ContextImpl& context,
         stringstream& logStream) {
     ContextSelector selector(cu);
+    if (shadow) {
+        // Complete outstanding CuPO streams before transferring the live state.
+        const auto syncStart = std::chrono::steady_clock::now();
+        if (cuCtxSynchronize() != CUDA_SUCCESS)
+            throw OpenMMException("RelocationMC could not synchronize the CuPO Context before shadow transfer.");
+        const double syncSeconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now()-syncStart).count();
+        ExchangeResult result = shadow->attempt(context, logStream);
+        result.parentSyncSeconds = syncSeconds;
+        return result;
+    }
+
     ExchangeResult result;
     result.protocolVersion = protocolVersion;
     if (captureMtmDiagnosticsForTesting)
@@ -632,17 +663,22 @@ ExchangeResult CudaCalcRelocationMCKernel::attemptExchange(ContextImpl& context,
     const int numMolecules = (int) labileMolecules.size();
     const int numLigands = (int) ligandAtoms.size();
     const int numCandidateAtoms = numCandidateMolecules*numAtomsPerMolecule;
-    if (useMtm) {
+    // The box can change after Context construction (for example through a
+    // barostat or setPeriodicBoxVectors).  Both samplers require orthorhombic
+    // geometry, not just the MTM sampler.
+    if (box[0][1] != 0.0 || box[0][2] != 0.0 || box[1][0] != 0.0 ||
+            box[1][2] != 0.0 || box[2][0] != 0.0 || box[2][1] != 0.0)
+        throw OpenMMException("RelocationMC supports orthorhombic periodic boxes only.");
+    const double boxVolume = box[0][0]*box[1][1]*box[2][2];
+    const double innerVolume = 4.0*PI*sphereRadius*sphereRadius*sphereRadius/3.0;
+    if (useMtm || useCavityBias) {
         const double shortestBox = std::min(box[0][0], std::min(box[1][1], box[2][2]));
-        const double boxVolumeCheck = box[0][0]*box[1][1]*box[2][2];
-        const double innerVolumeCheck = 4.0*PI*sphereRadius*sphereRadius*sphereRadius/3.0;
-        if (box[0][1] != 0.0 || box[0][2] != 0.0 || box[1][0] != 0.0 ||
-                box[1][2] != 0.0 || box[2][0] != 0.0 || box[2][1] != 0.0)
-            throw OpenMMException("RelocationMC MTM supports orthorhombic periodic boxes only.");
-        if (!std::isfinite(shortestBox) || !std::isfinite(boxVolumeCheck) || !std::isfinite(innerVolumeCheck) ||
+        if (!std::isfinite(shortestBox) || !std::isfinite(boxVolume) || !std::isfinite(innerVolume) ||
                 shortestBox <= 0.0 || sphereRadius > 0.5*shortestBox ||
-                !(innerVolumeCheck > 0.0) || !(innerVolumeCheck < boxVolumeCheck))
-            throw OpenMMException("RelocationMC MTM requires a non-self-overlapping sphere with positive inner and outer box volumes.");
+                !(innerVolume > 0.0) || !(innerVolume < boxVolume))
+            throw OpenMMException("RelocationMC MTM and cavity bias require a non-self-overlapping sphere with positive inner and outer box volumes.");
+    }
+    if (useMtm) {
         if (!nonbonded->getOwner().getIncludeDirectSpace())
             throw OpenMMException("RelocationMC MTM requires PerturbNonbondedForce direct-space interactions.");
         validateMtmLabileParameters(nonbonded->getOwner(), labileMolecules, siteParameters);
@@ -1098,15 +1134,13 @@ ExchangeResult CudaCalcRelocationMCKernel::attemptExchange(ContextImpl& context,
         candidateMoleculeEnergies.upload(injected);
     }
 
-    const double boxVolume = box[0][0]*box[1][1]*box[2][2];
-    const double innerVolume = 4.0*PI*sphereRadius*sphereRadius*sphereRadius/3.0;
     const double sourceVolume = exchangeToInner ? boxVolume-innerVolume : innerVolume;
     const double targetVolume = exchangeToInner ? innerVolume : boxVolume-innerVolume;
     const double forwardProposal = computeProposalProbability(sourceCount, targetCount);
     const double reverseProposal = computeProposalProbability(targetCount+1, sourceCount-1);
     if (forwardProposal <= 0.0 || reverseProposal <= 0.0)
         throw OpenMMException("RelocationMC encountered a zero forward or reverse direction probability.");
-    const float cavityBias = useCavityBias ? (float) std::log(targetVolume/sourceVolume) : 0.0f;
+    const float cavityBias = useCavityBias ? (float) (std::log(targetVolume)-std::log(sourceVolume)) : 0.0f;
     const float movingBias = (float) std::log(reverseProposal/forwardProposal);
     const float sourceLogSum = scalarValues[0].x;
     const float targetLogSum = scalarValues[0].y;
@@ -1472,6 +1506,12 @@ ExchangeResult CudaCalcRelocationMCKernel::attemptExchange(ContextImpl& context,
     return result;
 }
 void CudaCalcRelocationMCKernel::copyParametersToContext(ContextImpl&, const RelocationMC& mc) {
+    if (shadow) {
+        ContextSelector selector(cu);
+        shadow->update(mc);
+        return;
+    }
+
     bool moleculeDataChanged = mc.getLabileMols().size() != labileMolecules.size();
     if (!moleculeDataChanged)
         for (int index = 0; index < (int) labileMolecules.size(); index++)

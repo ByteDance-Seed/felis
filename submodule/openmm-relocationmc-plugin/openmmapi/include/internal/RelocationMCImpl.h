@@ -41,12 +41,13 @@ public:
 private:
     void validateConfiguration(ContextImpl& context) const;
     ExchangeResult performExchange(ContextImpl& context, bool* forcesInvalid = nullptr);
-    void writeLog(const ExchangeResult& result, double initialPotentialEnergy,
+    void writeLog(ContextImpl& context, const ExchangeResult& result, double initialPotentialEnergy,
             double updatedPotentialEnergy);
 
     const RelocationMC& owner;
     Kernel kernel;
     RelocationMC::ProtocolVersion protocolVersion;
+    bool useOMMShadowContext;
     long long lastAutomaticAttemptStep;
     int numAttempted;
     int numInvoked;

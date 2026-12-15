@@ -417,6 +417,68 @@ void testSysB(){
     std::cout<<"Normal energy: "<<normal_state.getPotentialEnergy()<<std::endl;
 }
 
+// Verify the public query contract before any execute() call.  Null device pointers
+// deliberately ensure an implementation that launches before validating will fail.
+static void assertUninitializedQueriesThrow(PerturbNonbondedForce& force, Context& context) {
+    const std::vector<std::function<void()> > queries = {
+        [&]() { force.getInteractionEnergyForRealParticlesCuda(context, 1, 0, 0, 0, 0, 0, 0, 0); },
+        [&]() { force.getDirectEnergyForCandidateParticlesCuda(context, 1, 0, 0, 0, 0); },
+        [&]() { force.getDirectEnergyForCandidateParticlesCudaContextPrecision(context, 1, 0, 0, 0, 0, 0); },
+        [&]() { force.getDirectEnergyForCandidateSubsetCuda(context, 1, 0, 0, 1, 0, 0); },
+        [&]() { force.getDirectEnergyForCandidateSubsetCudaContextPrecision(context, 1, 0, 0, 0, 1, 0, 0); },
+        [&]() { force.getDirectEnergyForRealParticlesPmeCuda(context, 1, 0, 1, 0); },
+        [&]() { force.getPMEPotentialFromParticlesCuda(context, 1, 0, 0, 1, 0, 0); },
+        [&]() { force.getPMEPotentialFromParticlesCudaContextPrecision(context, 1, 0, 0, 0, 1, 0, 0, 0); },
+        [&]() { force.getPMECandidateSelfEnergiesCuda(context, 1, 1, 0, 0, 0); },
+        [&]() { force.getPMECandidateSelfEnergiesCudaContextPrecision(context, 1, 1, 0, 0, 0, 0); },
+        [&]() { force.getPMEPotentialAtPositionsCuda(context, 1, 0, 0); },
+        [&]() { force.getPMEPotentialAtPositionsCudaContextPrecision(context, 1, 0, 0, 0); },
+        [&]() { force.getSymmetricPMEReciprocalAtomicEnergiesCuda(context, 0, 0); }
+    };
+    for (const auto& query : queries) {
+        bool threw = false;
+        try {
+            query();
+        }
+        catch (const OpenMMException& error) {
+            threw = true;
+            ASSERT(std::string(error.what()).find("Evaluate the Context energy once") != std::string::npos);
+        }
+        ASSERT(threw);
+    }
+}
+
+// Nested scratch queries must not leave the following reduction without a current
+// CUDA context, and the complete public operation must restore its caller's context.
+static void assertQuerySelectsCudaContext(const std::function<void()>& query) {
+    // cuCtxSetCurrent(NULL) only pops one entry; callers can have several nested
+    // ContextSelectors.  Save and empty the entire stack, then restore it exactly.
+    std::vector<CUcontext> savedContexts;
+    CUcontext current = NULL;
+    ASSERT_EQUAL(CUDA_SUCCESS, cuCtxGetCurrent(&current));
+    while (current != NULL) {
+        CUcontext popped = NULL;
+        ASSERT_EQUAL(CUDA_SUCCESS, cuCtxPopCurrent(&popped));
+        savedContexts.push_back(popped);
+        ASSERT_EQUAL(CUDA_SUCCESS, cuCtxGetCurrent(&current));
+    }
+    CUcontext after = NULL;
+    CUresult status;
+    try {
+        query();
+        status = cuCtxGetCurrent(&after);
+    }
+    catch (...) {
+        for (auto entry = savedContexts.rbegin(); entry != savedContexts.rend(); ++entry)
+            cuCtxPushCurrent(*entry);
+        throw;
+    }
+    for (auto entry = savedContexts.rbegin(); entry != savedContexts.rend(); ++entry)
+        ASSERT_EQUAL(CUDA_SUCCESS, cuCtxPushCurrent(*entry));
+    ASSERT_EQUAL(CUDA_SUCCESS, status);
+    ASSERT(after == NULL);
+}
+
 void testBlockPrunedParticleEnergyQueries(bool disablePmeStream) {
     const int numParticles = 4096;
     const int numQueries = 256;
@@ -460,6 +522,7 @@ void testBlockPrunedParticleEnergyQueries(bool disablePmeStream) {
     properties["DisablePmeStream"] = disablePmeStream ? "true" : "false";
     Context context(system, integrator, platform, properties);
     context.setPositions(systemPositions);
+    assertUninitializedQueriesThrow(*nonbonded, context);
     context.getState(State::Energy);
 
     CudaPlatform::PlatformData& data = *static_cast<CudaPlatform::PlatformData*>(
@@ -607,14 +670,18 @@ void testBlockPrunedParticleEnergyQueries(bool disablePmeStream) {
     const CudaArrayDevicePointer selfContextCorrectionPointer = uploadContextPrecisionPositions(
             cu, selfPositionValues, selfContextBase, selfContextCorrection, "candidateSelfContextPosition");
     selfContextEnergies.initialize<float>(cu, selfCandidateCount, "candidateSelfContextEnergies");
-    nonbonded->getPMECandidateSelfEnergiesCuda(context, selfCandidateCount, selfAtomsPerCandidate,
-            selfPositions.getDevicePointer(), selfCharges.getDevicePointer(), selfEnergies.getDevicePointer());
+    assertQuerySelectsCudaContext([&]() {
+        nonbonded->getPMECandidateSelfEnergiesCuda(context, selfCandidateCount, selfAtomsPerCandidate,
+                selfPositions.getDevicePointer(), selfCharges.getDevicePointer(), selfEnergies.getDevicePointer());
+    });
     std::vector<float> selfEnergyValues;
     selfEnergies.download(selfEnergyValues);
-    nonbonded->getPMECandidateSelfEnergiesCudaContextPrecision(context,
-            selfCandidateCount, selfAtomsPerCandidate, selfContextBase.getDevicePointer(),
-            selfContextCorrectionPointer, selfCharges.getDevicePointer(),
-            selfContextEnergies.getDevicePointer());
+    assertQuerySelectsCudaContext([&]() {
+        nonbonded->getPMECandidateSelfEnergiesCudaContextPrecision(context,
+                selfCandidateCount, selfAtomsPerCandidate, selfContextBase.getDevicePointer(),
+                selfContextCorrectionPointer, selfCharges.getDevicePointer(),
+                selfContextEnergies.getDevicePointer());
+    });
     std::vector<float> selfContextEnergyValues;
     selfContextEnergies.download(selfContextEnergyValues);
     for (int candidate = 0; candidate < selfCandidateCount; candidate++) {

@@ -37,6 +37,7 @@
 #include "openmm/reference/ReferenceNeighborList.h"
 #include "openmm/internal/ContextImpl.h"
 #include "internal/PerturbNonbondedForceImpl.h"
+#include <cmath>
 #include <iostream>
 
 using namespace PerturbNonbondedPlugin;
@@ -162,6 +163,7 @@ void ReferenceCalcPerturbNonbondedForceKernel::initialize(const System& system, 
     }
 
     softcore_alpha = force.getSoftcoreAlpha();
+    updateLambdaSchedules(force);
        
     for (int i = 0; i < num14; ++i) {
         int particle1, particle2;
@@ -185,7 +187,7 @@ void ReferenceCalcPerturbNonbondedForceKernel::initialize(const System& system, 
     }
     nonbondedMethod = PerturbNonbondedForce::PerturbNonbondedMethod(force.getNonbondedMethod());
     nonbondedCutoff = force.getCutoffDistance();
-    if (nonbondedMethod == PerturbNonbondedForce::NoCutoff) {
+    if (nonbondedMethod == NoCutoff) {
         neighborList = NULL;
         useSwitchingFunction = false;
     }
@@ -194,17 +196,17 @@ void ReferenceCalcPerturbNonbondedForceKernel::initialize(const System& system, 
         useSwitchingFunction = force.getUseSwitchingFunction();
         switchingDistance = force.getSwitchingDistance();
     }
-    if (nonbondedMethod == PerturbNonbondedForce::Ewald) {
+    if (nonbondedMethod == Ewald) {
         double alpha;
         PerturbNonbondedForceImpl::calcEwaldParameters(system, force, alpha, kmax[0], kmax[1], kmax[2]);
         ewaldAlpha = alpha;
     }
-    else if (nonbondedMethod == PerturbNonbondedForce::PME) {
+    else if (nonbondedMethod == PME) {
         double alpha;
         PerturbNonbondedForceImpl::calcPMEParameters(system, force, alpha, gridSize[0], gridSize[1], gridSize[2], false);
         ewaldAlpha = alpha;
     }
-    else if (nonbondedMethod == PerturbNonbondedForce::LJPME) {
+    else if (nonbondedMethod == LJPME) {
         double alpha;
         PerturbNonbondedForceImpl::calcPMEParameters(system, force, alpha, gridSize[0], gridSize[1], gridSize[2], false);
         ewaldAlpha = alpha;
@@ -212,8 +214,7 @@ void ReferenceCalcPerturbNonbondedForceKernel::initialize(const System& system, 
         ewaldDispersionAlpha = alpha;
         useSwitchingFunction = false;
     }
-    if (nonbondedMethod == PerturbNonbondedForce::NoCutoff ||
-            nonbondedMethod == PerturbNonbondedForce::CutoffNonPeriodic)
+    if (nonbondedMethod == NoCutoff || nonbondedMethod == CutoffNonPeriodic)
         exceptionsArePeriodic = false;
     else
         exceptionsArePeriodic = force.getExceptionsUsePeriodicBoundaryConditions();
@@ -233,11 +234,11 @@ double ReferenceCalcPerturbNonbondedForceKernel::execute(ContextImpl& context, b
     vector<Vec3>& forceData = extractForces(context);
     double energy = 0;
     ReferencePerturbLJCoulombIxn clj;
-    bool periodic = (nonbondedMethod == PerturbNonbondedForce::CutoffPeriodic);
-    bool ewald  = (nonbondedMethod == PerturbNonbondedForce::Ewald);
-    bool pme  = (nonbondedMethod == PerturbNonbondedForce::PME);
-    bool ljpme = (nonbondedMethod == PerturbNonbondedForce::LJPME);
-    if (nonbondedMethod != PerturbNonbondedForce::NoCutoff) {
+    bool periodic = (nonbondedMethod == CutoffPeriodic);
+    bool ewald  = (nonbondedMethod == Ewald);
+    bool pme  = (nonbondedMethod == PME);
+    bool ljpme = (nonbondedMethod == LJPME);
+    if (nonbondedMethod != NoCutoff) {
         computeNeighborListVoxelHash(*neighborList, numParticles, posData, exclusions, extractBoxVectors(context), periodic || ewald || pme || ljpme, nonbondedCutoff, 0.0);
         clj.setUseCutoff(nonbondedCutoff, *neighborList, rfDielectric);
     }
@@ -343,6 +344,8 @@ void ReferenceCalcPerturbNonbondedForceKernel::copyParametersToContext(ContextIm
     if (nb14s.size() != num14)
         throw OpenMMException("updateParametersInContext: The number of non-excluded exceptions has changed");
 
+    updateLambdaSchedules(force);
+
     // Record the values.
 
     for (int i = firstParticle; i <= lastParticle; ++i){
@@ -399,8 +402,7 @@ void ReferenceCalcPerturbNonbondedForceKernel::copyParametersToContext(ContextIm
 }
 
 void ReferenceCalcPerturbNonbondedForceKernel::getPMEParameters(double& alpha, int& nx, int& ny, int& nz) const {
-    if (nonbondedMethod != PerturbNonbondedForce::PME &&
-            nonbondedMethod != PerturbNonbondedForce::LJPME)
+    if (nonbondedMethod != PME && nonbondedMethod != LJPME)
         throw OpenMMException("getPMEParametersInContext: This Context is not using PME or LJPME");
     alpha = ewaldAlpha;
     nx = gridSize[0];
@@ -485,7 +487,7 @@ void ReferenceCalcPerturbNonbondedForceKernel::getDirectEnergyForRealParticlesPm
 }
 
 void ReferenceCalcPerturbNonbondedForceKernel::getLJPMEParameters(double& alpha, int& nx, int& ny, int& nz) const {
-    if (nonbondedMethod != PerturbNonbondedForce::LJPME)
+    if (nonbondedMethod != LJPME)
         throw OpenMMException("getPMEParametersInContext: This Context is not using LJPME");
     alpha = ewaldDispersionAlpha;
     nx = dispersionGridSize[0];
@@ -540,16 +542,53 @@ void ReferenceCalcPerturbNonbondedForceKernel::computeParameters(ContextImpl& co
 }
 
 
+void ReferenceCalcPerturbNonbondedForceKernel::updateLambdaSchedules(const PerturbNonbondedForce& force) {
+    // Match CUDA's protocol selection.  Existing uncached callers retain the
+    // individual lambda globals; cached callers use only replica_id.
+    const bool enabled = force.getEnableEnergyConstantCache();
+    map<string, vector<double> > schedules;
+    if (enabled) {
+        schedules = force.getLambdaSchedules();
+        const size_t count = force.getNumReplicas();
+        for (const char* name : {"lambdaA_charge", "lambdaB_charge", "lambdaC_charge",
+                                   "lambdaA_vdw", "lambdaB_vdw", "rest2_scale"}) {
+            auto entry = schedules.find(name);
+            if (count == 0 || entry == schedules.end() || entry->second.size() != count)
+                throw OpenMMException("PerturbNonbondedForce: missing or inconsistent lambda schedules");
+        }
+    }
+    useLambdaSchedules = enabled;
+    lambdaSchedules.swap(schedules);
+    updatePerturbParamsFlag = true;
+}
+
 void ReferenceCalcPerturbNonbondedForceKernel::computePerturbParameters(ContextImpl& context) {
-    // Compute particle parameters.
-    lambdaA_charge = context.getParameter("lambdaA_charge");
-    lambdaB_charge = context.getParameter("lambdaB_charge");
-    lambdaC_charge = context.getParameter("lambdaC_charge");
-    lambdaA_vdw = context.getParameter("lambdaA_vdw");
-    lambdaB_vdw = context.getParameter("lambdaB_vdw");
-    rest2_scale = context.getParameter("rest2_scale");
-    
-    if (lambdaA_charge != lambdaA_charge_old || lambdaB_charge != lambdaB_charge_old || lambdaC_charge != lambdaC_charge_old || rest2_scale != rest2_scale_old) {
+    // Compute particle parameters using the same schedule values as CUDA.
+    if (useLambdaSchedules) {
+        const double replica = context.getParameter("replica_id");
+        const size_t count = lambdaSchedules.at("lambdaA_charge").size();
+        if (!std::isfinite(replica) || std::trunc(replica) != replica)
+            throw OpenMMException("PerturbNonbondedForce: replica_id must be a finite integer");
+        if (replica < 0.0 || replica >= static_cast<double>(count))
+            throw OpenMMException("PerturbNonbondedForce: replica_id is outside the lambda schedules");
+        const size_t index = static_cast<size_t>(replica);
+        lambdaA_charge = lambdaSchedules.at("lambdaA_charge")[index];
+        lambdaB_charge = lambdaSchedules.at("lambdaB_charge")[index];
+        lambdaC_charge = lambdaSchedules.at("lambdaC_charge")[index];
+        lambdaA_vdw = lambdaSchedules.at("lambdaA_vdw")[index];
+        lambdaB_vdw = lambdaSchedules.at("lambdaB_vdw")[index];
+        rest2_scale = lambdaSchedules.at("rest2_scale")[index];
+    }
+    else {
+        lambdaA_charge = context.getParameter("lambdaA_charge");
+        lambdaB_charge = context.getParameter("lambdaB_charge");
+        lambdaC_charge = context.getParameter("lambdaC_charge");
+        lambdaA_vdw = context.getParameter("lambdaA_vdw");
+        lambdaB_vdw = context.getParameter("lambdaB_vdw");
+        rest2_scale = context.getParameter("rest2_scale");
+    }
+
+    if (lambdaA_charge != lambdaA_charge_old || lambdaB_charge != lambdaB_charge_old || lambdaC_charge != lambdaC_charge_old || rest2_scale != rest2_scale_old || lambdaA_vdw != lambdaA_vdw_old || lambdaB_vdw != lambdaB_vdw_old) {
         lambdaA_charge_old = lambdaA_charge;
         lambdaB_charge_old = lambdaB_charge;
         lambdaC_charge_old = lambdaC_charge;
@@ -558,7 +597,6 @@ void ReferenceCalcPerturbNonbondedForceKernel::computePerturbParameters(ContextI
         rest2_scale_old = rest2_scale;
         sqrt_rest2_scale = sqrt(rest2_scale);
         updatePerturbParamsFlag = true;
-    } else {
     }
 
     if (!updatePerturbParamsFlag){

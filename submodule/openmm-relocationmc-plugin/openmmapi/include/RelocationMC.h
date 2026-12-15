@@ -40,6 +40,18 @@ struct OPENMM_EXPORT_RELOCATIONMC LabileMol {
 
 /** Result of one cavity-biased relocation attempt. */
 struct OPENMM_EXPORT_RELOCATIONMC ExchangeResult {
+    bool usedOMMShadowContext = false;  // OMM-only acceptance; no CuPO correction.
+    // Host steady-clock wall seconds, available even without verbose logging.
+    // Inclusive/nested: total contains every stage; shadowInner contains OMM
+    // preparation and kernel work. Never sum all fields. No timing-only GPU sync.
+    double totalWallSeconds = 0.0;
+    double parentSyncSeconds = 0.0;
+    double stateDownloadSeconds = 0.0;
+    double stateUploadSeconds = 0.0;
+    double energyPreparationSeconds = 0.0;
+    double kernelWallSeconds = 0.0;
+    double shadowInnerWallSeconds = 0.0;
+    double parentCommitSeconds = 0.0;
     bool attempted = false;
     bool accepted = false;
     bool exchangeToInner = false;
@@ -118,12 +130,26 @@ public:
             int exchangeFrequency = 100, int numCandidateSitesPerExchange = 300);
 
     /**
-     * Set the proposal protocol.  New Forces default to MTM.  Legacy is retained
-     * only for explicit trajectory compatibility.  MTM requires orientationsEnabled=true,
-     * useCavityBias=false, and useLegacyAsymmetricEnergies=false.
+     * Set the proposal protocol.  New Forces default to Legacy so upgrading the
+     * plugin cannot silently reinterpret an existing configuration.  MTM requires
+     * orientationsEnabled=true, useCavityBias=false, and
+     * useLegacyAsymmetricEnergies=false.
      */
     void setProtocolVersion(ProtocolVersion protocol);
     ProtocolVersion getProtocolVersion() const;
+
+    /**
+     * Opt into a persistent OMM/PME shadow Context for a CuPO parent.
+     * Only the OMM RMC acceptance decision is used: this is an uncorrected
+     * mixed-Hamiltonian approximation, NOT CuPO-equilibrium-preserving MC.
+     * Disabled by default. Changing this flag requires Context reinitialization.
+     * Note: Context global parameters sync automatically on every attempt, and
+     * non-global PerturbNonbondedForce edits are rejected until reinitialize();
+     * non-global updateParametersInContext() calls on other physical forces are
+     * not tracked automatically and also require parent Context reinitialization.
+     */
+    void setUseOMMShadowContext(bool enabled);
+    bool getUseOMMShadowContext() const;
 
     void setTemperature(double temperature);
     double getTemperature() const;
@@ -217,6 +243,7 @@ private:
     std::vector<LabileMolSiteParameters> labileMolSiteParameters;
     std::vector<LabileMol> labileMols;
     std::vector<Vec3> labileMolReferencePositions;
+    bool useOMMShadowContext;
     bool orientationsEnabled;
     bool useCavityBias;
     bool useLegacyAsymmetricEnergies;

@@ -197,7 +197,7 @@ if [[ "${RUN_TESTS}" == on ]]; then
     if [[ "${CUDA_TEST_VALUE}" == ON ]]; then
         ctest --test-dir "${BUILD_DIR}" --output-on-failure
     else
-        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E Cuda
+        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E "Cuda|CUDA"
     fi
 fi
 cmake --install "${BUILD_DIR}"

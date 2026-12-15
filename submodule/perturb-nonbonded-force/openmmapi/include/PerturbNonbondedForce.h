@@ -38,15 +38,10 @@
 #include <vector>
 #include "internal/windowsExportPerturbNonbonded.h"
 
-namespace PerturbNonbondedPlugin {
-
 using namespace OpenMM;
-using OpenMM::Context;
-using OpenMM::ForceImpl;
-using std::map;
-using std::set;
-using std::string;
-using std::vector;
+using namespace std;
+
+namespace PerturbNonbondedPlugin {
 
 /** Opaque CUDA device pointer used by zero-copy energy query APIs. */
 typedef unsigned long long CudaArrayDevicePointer;
@@ -65,8 +60,9 @@ typedef unsigned long long CudaArrayDevicePointer;
  * by calling setParticleParameters().  This will have no effect on Contexts that already exist unless you
  * call updateParametersInContext().
  *
- * PerturbNonbondedForce also lets you specify zero-valued exceptions, particular pairs of particles whose interactions
- * are excluded.  Nonzero exception energies are not supported and should be represented by a separate bonded Force.
+ * PerturbNonbondedForce also lets you specify "exceptions", particular pairs of particles whose interactions should be
+ * computed based on different parameters than those defined for the individual particles.  This can be used to
+ * completely exclude certain interactions from the force calculation, or to alter how they interact with each other.
  *
  * Many molecular force fields omit Coulomb and Lennard-Jones interactions between particles separated by one
  * or two bonds, while using modified parameters for those separated by three bonds (known as "1-4 interactions").
@@ -74,20 +70,61 @@ typedef unsigned long long CudaArrayDevicePointer;
  * a list of bonds and the scale factors to use for 1-4 interactions.  It identifies all pairs of particles which
  * are separated by 1, 2, or 3 bonds, then automatically creates exceptions for them.
  *
- * When using a cutoff, Lennard-Jones interactions are sharply truncated at the cutoff distance.  Switching functions
- * are not implemented: setUseSwitchingFunction(true) throws an exception.
+ * When using a cutoff, by default Lennard-Jones interactions are sharply truncated at the cutoff distance.
+ * Optionally you can instead use a switching function to make the interaction smoothly go to zero over a finite
+ * distance range.  To enable this, call setUseSwitchingFunction().  You must also call setSwitchingDistance()
+ * to specify the distance at which the interaction should begin to decrease.  The switching distance must be
+ * less than the cutoff distance.
  *
  * Another optional feature of this class (enabled by default) is to add a contribution to the energy which approximates
  * the effect of all Lennard-Jones interactions beyond the cutoff in a periodic system.  When running a simulation
  * at constant pressure, this can improve the quality of the result.  Call setUseDispersionCorrection() to set whether
  * this should be used.
  * 
- * Particle and exception parameter offsets are not implemented.  Their API entry points are retained for source
- * compatibility with OpenMM's NonbondedForce shape, but they throw an exception when called.
+ * In some applications, it is useful to be able to inexpensively change the parameters of small groups of particles.
+ * Usually this is done to interpolate between two sets of parameters.  For nonbonded, a titratable group might have
+ * two states it can exist in, each described by a different set of parameters for the atoms that make up the
+ * group.  You might then want to smoothly interpolate between the two states.  This is done by first calling
+ * addGlobalParameter() to define a Context parameter, then addParticleParameterOffset() to create a "parameter offset"
+ * that depends on the Context parameter.  Each offset defines the following:
+ * 
+ * <ul>
+ * <li>A Context parameter used to interpolate between the states.</li>
+ * <li>A single particle whose parameters are influenced by the Context parameter.</li>
+ * <li>Three scale factors (chargeScale, sigmaScale, and epsilonScale) that specify how the Context parameter
+ * affects the particle.</li>
+ * </ul>
+ * 
+ * The "effective" parameters for a particle (those used to compute forces) are given by
+ * 
+ * \verbatim embed:rst:leading-asterisk
+ * .. code-block:: cpp
+ *
+ *    charge = baseCharge + param*chargeScale
+ *    sigma = baseSigma + param*sigmaScale
+ *    epsilon = baseEpsilon + param*epsilonScale
+ *
+ * \endverbatim
+ * 
+ * where the "base" values are the ones specified by addParticle() and "param" is the current value
+ * of the Context parameter.  A single Context parameter can apply offsets to multiple particles,
+ * and multiple parameters can be used to apply offsets to the same particle.  Parameters can also be used
+ * to modify exceptions in exactly the same way by calling addExceptionParameterOffset().
  */
 
 class OPENMM_EXPORT_PERTURBNONBONDED PerturbNonbondedForce : public OpenMM::Force {
 public:
+    /** CUDA execution backend, independent of the nonbonded method. */
+    enum Backend { OMM = 0, Legacy = OMM, CuPO = 1 };  // Legacy is a compatibility alias.
+    /** Get the selected backend. New forces default to OMM. */
+    Backend getBackend() const;
+    /**
+     * Select the backend before creating a Context. Existing Contexts retain
+     * their backend until reinitialize() is called. updateParametersInContext()
+     * cannot switch backends and throws if the selection has changed.
+     * CuPO requires the CUDA platform; unsupported settings never fall back.
+     */
+    void setBackend(Backend backend);
     /**
      * This is an enumeration of the different methods that may be used for handling long range nonbonded forces.
      */
@@ -615,6 +652,10 @@ public:
 
     /**
      * Evaluate reaction-field/direct interaction energies for real system particles.
+     * All CUDA energy/potential queries below require a prior Context energy evaluation
+     * including this force.  Reevaluate after changing positions, box vectors, or
+     * force/global parameters so cached parameters and the main PME grid are current.
+     * Queries do not update those caches or evaluate the Context implicitly.
      * All pointer arguments refer to CUDA arrays owned by the caller.  Positions and
      * parameters are packed float3 arrays; parameters contain charge, half-sigma,
      * and twice-sqrt-epsilon.  Energies are accumulated into the supplied float array.
@@ -750,6 +791,7 @@ private:
     class GlobalParameterInfo;
     class ParticleOffsetInfo;
     class ExceptionOffsetInfo;
+    Backend backend = OMM;
     PerturbNonbondedMethod nonbondedMethod;
     double cutoffDistance, switchingDistance, rfDielectric, ewaldErrorTol, alpha, dalpha;
     bool useSwitchingFunction, useDispersionCorrection, exceptionsUsePeriodic, includeDirectSpace;

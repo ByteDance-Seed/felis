@@ -5,10 +5,11 @@ This directory builds an OpenMM plugin that provides a custom Force class:
 
 - `PerturbNonbondedPlugin::PerturbNonbondedForce`
 
-Current release: `0.1.0`. Supported release stack: OpenMM `>=8.5,<8.6` and
-CUDA Toolkit `>=12.2`.
+Current release: `0.2.0`. Supported release stack: OpenMM `>=8.3` and
+CUDA Toolkit `>=12.2` (`>=13.1` with a matching CuPO runtime when enabling the
+optional CuPO backend).
 
-It is designed for alchemical and REST2-style workflows where each particle can have *two* nonbonded parameter sets (A and B) and the effective interaction is controlled at runtime by Context parameters ("lambdas").
+It is designed for alchemical and REST2-style workflows where each particle can have *two* nonbonded parameter sets (A and B) and the effective interaction is controlled at runtime by Context parameters ("lambdas") or cached per-replica lambda schedules (`replica_id`).
 
 
 What the plugin does
@@ -18,14 +19,12 @@ What the plugin does
 
 - Per particle: `(chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isREST2)`.
 - Long-range methods: `NoCutoff`, `CutoffNonPeriodic`, `CutoffPeriodic`, `Ewald`, `PME`.
+- Selectable CUDA backend per Force: `PerturbNonbondedForce::OMM` (default, alias `Legacy`) or `PerturbNonbondedForce::CuPO` (when compiled with `-DNONBONDED_ENABLE_CUPO=ON`).
 
 At runtime the kernel reads these Context parameters:
 
-- `lambdaA_charge`, `lambdaB_charge`, `lambdaC_charge`
-- `lambdaA_vdw`, `lambdaB_vdw`
-- `rest2_scale`
-
-and uses them to compute the effective interactions.
+- Uncached mode: `lambdaA_charge`, `lambdaB_charge`, `lambdaC_charge`, `lambdaA_vdw`, `lambdaB_vdw`, `rest2_scale`.
+- Cached schedule mode (`enableEnergyConstantCache(true)` + `setLambdaSchedules(...)`): integer-valued `replica_id` (supported on both CUDA and Reference platforms; see `docs/reference-schedules.md`).
 
 
 Runtime parameterization (lambdas)
@@ -56,6 +55,24 @@ If `isREST2 == true`, the force applies REST2-like scaling using `rest2_scale`:
 If either particle in a pair has `isDummy == true`, a softcore-style LJ is used with `softcore_alpha` and the LJ contributions are scaled by `lambdaA_vdw` and `lambdaB_vdw`.
 
 If neither particle is a dummy, the Reference implementation uses the A-state LJ parameters (no lambda scaling).
+
+
+Backend selection (OMM vs optional CuPO)
+========================================
+
+New `PerturbNonbondedForce` instances default to `PerturbNonbondedForce::OMM`.
+To select the optional CuPO CUDA backend on a force (when built with
+`-DNONBONDED_ENABLE_CUPO=ON`), call:
+
+```cpp
+nb->setBackend(PerturbNonbondedForce::CuPO);
+```
+
+Both backends coexist in a single `libPerturbNonbondedForceCUDA.so` plugin and
+dispatch per force via independent kernel names. If the plugin was built without
+CuPO (`-DNONBONDED_ENABLE_CUPO=OFF`, the default), requesting `Backend::CuPO`
+fails cleanly at Context creation rather than falling back silently. See
+`docs/BACKEND_SELECTION.md` for details.
 
 
 Force-group splitting
@@ -121,6 +138,13 @@ available tests, and installs the native libraries and Python wrapper:
 ./install.sh
 ```
 
+To also compile the optional CuPO CUDA backend (requires CUDA Toolkit >= 13.1
+and an installed CuPO runtime):
+
+```bash
+./install.sh --enable-cupo --cupo-runtime-dir /path/to/cupo
+```
+
 Use `./install.sh --help` to select prefixes, Python, build directories, and
 whether CUDA runtime tests must run.  CUDA compilation is mandatory, while
 `--cuda-tests auto` still permits compilation in a driverless build image.
@@ -130,7 +154,8 @@ For a manual native build:
 ```bash
 cmake -S . -B build \
   -DOPENMM_DIR=/path/to/openmm \
-  -DCMAKE_INSTALL_PREFIX=/path/to/openmm
+  -DCMAKE_INSTALL_PREFIX=/path/to/openmm \
+  -DNONBONDED_ENABLE_CUPO=OFF
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 cmake --install build

@@ -35,17 +35,13 @@
 #include "openmm/internal/ContextImpl.h"
 #include "openmm/OpenMMException.h"
 #include "CudaPerturbNonbondedKernelFactory.h"
+#ifdef PERTURB_ENABLE_CUPO
+#include "CudaCupoPerturbNonbondedKernels.h"
+#endif
 #include "CudaPerturbNonbondedKernels.h"
 
 using namespace OpenMM;
 using namespace PerturbNonbondedPlugin;
-
-namespace {
-void registerPerturbNonbondedFactories(Platform& platform) {
-    CudaPerturbNonbondedKernelFactory* factory = new CudaPerturbNonbondedKernelFactory();
-    platform.registerKernelFactory(CalcPerturbNonbondedForceKernel::Name(), factory);
-}
-}
 
 extern "C" OPENMM_EXPORT void registerPlatforms() {
 }
@@ -53,23 +49,23 @@ extern "C" OPENMM_EXPORT void registerPlatforms() {
 extern "C" OPENMM_EXPORT void registerKernelFactories() {
     try {
         Platform& platform = Platform::getPlatformByName("CUDA");
-        registerPerturbNonbondedFactories(platform);
+        // Keep factory ownership independent for the two registered names.
+        platform.registerKernelFactory(CalcPerturbNonbondedForceKernel::Name(), new CudaPerturbNonbondedKernelFactory());
+        platform.registerKernelFactory(CalcPerturbNonbondedForceKernel::CuPOName(), new CudaPerturbNonbondedKernelFactory());
     }
-    catch (const std::exception&) {
+    catch (std::exception ex) {
         // Ignore
     }
 }
 
 extern "C" OPENMM_EXPORT void registerPerturbNonbondedCudaKernelFactories() {
-    Platform* platform;
     try {
-        platform = &Platform::getPlatformByName("CUDA");
+        Platform::getPlatformByName("CUDA");
     }
     catch (...) {
-        platform = new CudaPlatform();
-        Platform::registerPlatform(platform);
+        Platform::registerPlatform(new CudaPlatform());
     }
-    registerPerturbNonbondedFactories(*platform);
+    registerKernelFactories();
 }
 
 KernelImpl* CudaPerturbNonbondedKernelFactory::createKernelImpl(std::string name, const Platform& platform, ContextImpl& context) const {
@@ -79,5 +75,12 @@ KernelImpl* CudaPerturbNonbondedKernelFactory::createKernelImpl(std::string name
     CudaContext& cu = *data.contexts[0];
     if (name == CalcPerturbNonbondedForceKernel::Name())
         return new CudaCalcPerturbNonbondedForceKernel(name, platform, cu, context.getSystem());
+    if (name == CalcPerturbNonbondedForceKernel::CuPOName()) {
+#ifdef PERTURB_ENABLE_CUPO
+        return new CudaCalcCupoPerturbNonbondedForceKernel(name, platform, cu);
+#else
+        throw OpenMMException("PerturbNonbondedForce: CuPO backend was disabled at build time (-DNONBONDED_ENABLE_CUPO=OFF)");
+#endif
+    }
     throw OpenMMException((std::string("Tried to create kernel with illegal kernel name '")+name+"'").c_str());
 }

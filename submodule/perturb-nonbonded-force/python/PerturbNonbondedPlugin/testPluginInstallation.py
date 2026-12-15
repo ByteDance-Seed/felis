@@ -26,6 +26,9 @@ if failures:
     raise RuntimeError("PerturbNonbonded native plugin failed to load: " + "; ".join(failures))
 
 force = PerturbNonbondedForce()
+if force.getBackend() != PerturbNonbondedForce.OMM:
+    raise RuntimeError("PerturbNonbondedForce did not default to the OMM backend")
+force.setBackend(PerturbNonbondedForce.OMM)
 force.addGlobalParameter("lambdaA_charge", 1.0)
 force.addGlobalParameter("lambdaB_charge", 0.0)
 force.addGlobalParameter("lambdaC_charge", 0.0)

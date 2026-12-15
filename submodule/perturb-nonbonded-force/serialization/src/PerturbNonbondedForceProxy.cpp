@@ -42,8 +42,9 @@ PerturbNonbondedForceProxy::PerturbNonbondedForceProxy() : SerializationProxy("P
 }
 
 void PerturbNonbondedForceProxy::serialize(const void* object, SerializationNode& node) const {
-    node.setIntProperty("version", 5);
+    node.setIntProperty("version", 6);
     const PerturbNonbondedForce& force = *reinterpret_cast<const PerturbNonbondedForce*>(object);
+    node.setIntProperty("backend", static_cast<int>(force.getBackend()));
     node.setIntProperty("forceGroup", force.getForceGroup());
     node.setStringProperty("name", force.getName());
     node.setIntProperty("method", (int) force.getNonbondedMethod());
@@ -126,10 +127,14 @@ void PerturbNonbondedForceProxy::serialize(const void* object, SerializationNode
 
 void* PerturbNonbondedForceProxy::deserialize(const SerializationNode& node) const {
     int version = node.getIntProperty("version");
-    if (version < 1 || version > 5)
+    if (version < 1 || version > 6)
         throw OpenMMException("Unsupported version number");
     PerturbNonbondedForce* force = new PerturbNonbondedForce();
     try {
+        // Versions 1-4 were original Perturb; version 5 was CuPO-only. Do not
+        // silently change the backend of a previously saved CuPO System.
+        force->setBackend(version >= 6 ? static_cast<PerturbNonbondedForce::Backend>(node.getIntProperty("backend")) :
+            (version == 5 ? PerturbNonbondedForce::CuPO : PerturbNonbondedForce::OMM));
         force->setForceGroup(node.getIntProperty("forceGroup", 0));
         force->setName(node.getStringProperty("name", force->getName()));
         force->setNonbondedMethod((PerturbNonbondedForce::PerturbNonbondedMethod) node.getIntProperty("method"));
@@ -140,13 +145,11 @@ void* PerturbNonbondedForceProxy::deserialize(const SerializationNode& node) con
         force->setReactionFieldDielectric(node.getDoubleProperty("rfDielectric"));
         force->setUseDispersionCorrection(node.getIntProperty("dispersionCorrection"));
         force->enableEnergyConstantCache(node.getBoolProperty("enableEnergyCache", false));
+        force->setIncludeLJ(node.getBoolProperty("includeLJ", true));
+        force->setDirectSpaceForceGroup(node.getIntProperty("directSpaceForceGroup", -1));
+        force->setLJForceGroup(node.getIntProperty("ljForceGroup", -1));
         if (node.hasProperty("includeDirectSpace"))
             force->setIncludeDirectSpace(node.getBoolProperty("includeDirectSpace"));
-        if (version >= 5) {
-            force->setIncludeLJ(node.getBoolProperty("includeLJ", true));
-            force->setDirectSpaceForceGroup(node.getIntProperty("directSpaceForceGroup", -1));
-            force->setLJForceGroup(node.getIntProperty("ljForceGroup", -1));
-        }
         double alpha = node.getDoubleProperty("alpha", 0.0);
         int nx = node.getIntProperty("nx", 0);
         int ny = node.getIntProperty("ny", 0);
@@ -182,6 +185,8 @@ void* PerturbNonbondedForceProxy::deserialize(const SerializationNode& node) con
 
         if (force->getEnableEnergyConstantCache()){
             int numReplicas = node.getChildNode("NumReplicas").getIntProperty("numReplicas", 0);
+            if (numReplicas < 0)
+                throw OpenMMException("PerturbNonbondedForce: negative replica count in serialized force");
             vector<double> lambdaA_charge_schedule(numReplicas);
             vector<double> lambdaB_charge_schedule(numReplicas);
             vector<double> lambdaC_charge_schedule(numReplicas);

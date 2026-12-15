@@ -68,7 +68,6 @@ static void removeProperty(std::string& text, const std::string& name) {
 
 static void testLegacyRoundTrip() {
     RelocationMC force(310.0, 0.7, 25, 17);
-    force.setProtocolVersion(RelocationMC::Legacy);
     force.setName("legacy-relocation");
     force.setForceGroup(7);
     force.setRandomSeed(42);
@@ -80,8 +79,8 @@ static void testLegacyRoundTrip() {
     force.setLogFileName("relocation.log");
 
     const std::string xml = serialize(force);
-    require(xml.find("version=\"4\"") != std::string::npos,
-            "RelocationMC did not serialize schema version 4.");
+    require(xml.find("version=\"5\"") != std::string::npos,
+            "RelocationMC did not serialize schema version 5.");
     require(xml.find("protocolVersion=\"1\"") != std::string::npos,
             "Legacy protocol was not serialized explicitly.");
     RelocationMC* copy = deserialize(xml);
@@ -132,13 +131,36 @@ static void testOldSchemasSelectLegacy() {
     const std::string current = createMtmXml();
     for (int version : {2, 3}) {
         std::string old = current;
-        replaceFirst(old, "version=\"4\"", "version=\""+std::to_string(version)+"\"");
+        replaceFirst(old, "version=\"5\"", "version=\""+std::to_string(version)+"\"");
         removeProperty(old, "protocolVersion");
         RelocationMC* copy = deserialize(old);
         require(copy->getProtocolVersion() == RelocationMC::Legacy,
                 "An old serialization schema did not select the legacy protocol.");
         delete copy;
     }
+}
+
+static void testShadowRoundTripAndOldDefault() {
+    RelocationMC force;
+    require(!force.getUseOMMShadowContext(), "Shadow mode must be explicit opt-in.");
+    configureTopology(force);
+    force.setUseOMMShadowContext(true);
+    const std::string current = serialize(force);
+    RelocationMC* copy = deserialize(current);
+    require(copy->getUseOMMShadowContext(), "Shadow flag lost in XML roundtrip.");
+    delete copy;
+    for (int version : {2, 3, 4}) {
+        std::string old = current;
+        replaceFirst(old, "version=\"5\"", "version=\""+std::to_string(version)+"\"");
+        removeProperty(old, "useOMMShadowContext");
+        if (version < 4) removeProperty(old, "protocolVersion");
+        copy = deserialize(old);
+        require(!copy->getUseOMMShadowContext(), "Old XML must not enable shadow mode.");
+        delete copy;
+    }
+    std::string missing = current;
+    removeProperty(missing, "useOMMShadowContext");
+    requireThrows([&]() { delete deserialize(missing); }, "Schema5 must explicitly store shadow mode.");
 }
 
 static void testInvalidProtocolSerializationRejected() {
@@ -162,6 +184,7 @@ int main() {
         registerRelocationMCSerializationProxies();
         testLegacyRoundTrip();
         testMtmRoundTrip();
+        testShadowRoundTripAndOldDefault();
         testOldSchemasSelectLegacy();
         testInvalidProtocolSerializationRejected();
         return 0;

@@ -8,3 +8,10 @@ ADD_TEST(NAME TestRelocationMC COMMAND TestRelocationMC)
 
 ADD_EXECUTABLE(TestMTMAugmentedPool TestMTMAugmentedPool.cpp)
 ADD_TEST(NAME TestMTMAugmentedPool COMMAND TestMTMAugmentedPool)
+
+FIND_PACKAGE(Python3 COMPONENTS Interpreter QUIET)
+IF(Python3_Interpreter_FOUND)
+    ADD_TEST(NAME TestEncodeCUDAFiles
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/TestEncodeCUDAFiles.py"
+            --cmake "${CMAKE_COMMAND}" --cxx "${CMAKE_CXX_COMPILER}")
+ENDIF()

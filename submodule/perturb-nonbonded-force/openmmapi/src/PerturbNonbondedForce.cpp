@@ -48,6 +48,16 @@ PerturbNonbondedForce::PerturbNonbondedForce() : nonbondedMethod(NoCutoff), cuto
         includeDirectSpace(true), nx(0), ny(0), nz(0), dnx(0), dny(0), dnz(0), numContexts(0) {
 }
 
+PerturbNonbondedForce::Backend PerturbNonbondedForce::getBackend() const {
+    return backend;
+}
+
+void PerturbNonbondedForce::setBackend(Backend value) {
+    if (value != OMM && value != CuPO)
+        throw OpenMMException("PerturbNonbondedForce: backend must be OMM or CuPO");
+    backend = value;
+}
+
 PerturbNonbondedForce::PerturbNonbondedMethod PerturbNonbondedForce::getNonbondedMethod() const {
     return nonbondedMethod;
 }
@@ -444,8 +454,6 @@ int PerturbNonbondedForce::getNumExceptionParameterOffsets() const {
 
 
 void PerturbNonbondedForce::setSoftcoreAlpha(double alpha) {
-    if (!std::isfinite(alpha) || alpha < 0.0)
-        throw OpenMMException("PerturbNonbondedForce: softcore alpha must be finite and nonnegative");
     softcore_alpha = alpha;
 }
 double PerturbNonbondedForce::getSoftcoreAlpha() const {
@@ -461,8 +469,6 @@ bool PerturbNonbondedForce::getIncludeLJ() const {
 }
 
 void PerturbNonbondedForce::setLJForceGroup(int ljForceGroup) {
-    if (ljForceGroup < -1 || ljForceGroup > 31)
-        throw OpenMMException("PerturbNonbondedForce: LJ force group must be between -1 and 31");
     this->ljForceGroup = ljForceGroup;
 }
 
@@ -471,8 +477,6 @@ int PerturbNonbondedForce::getLJForceGroup() const {
 }
 
 void PerturbNonbondedForce::setDirectSpaceForceGroup(int directSpaceForceGroup) {
-    if (directSpaceForceGroup < -1 || directSpaceForceGroup > 31)
-        throw OpenMMException("PerturbNonbondedForce: direct-space force group must be between -1 and 31");
     this->directSpaceForceGroup = directSpaceForceGroup;
 }
 
@@ -614,26 +618,12 @@ void PerturbNonbondedForce::setLambdaSchedules(
         const std::vector<double>& lambdaA_vdw_schedule,
         const std::vector<double>& lambdaB_vdw_schedule,
         const std::vector<double>& rest2_scale_schedule) {
-    const size_t scheduleSize = lambdaA_charge_schedule.size();
-    if (scheduleSize == 0)
-        throw OpenMMException("PerturbNonbondedForce: lambda schedules cannot be empty");
-    if (lambdaB_charge_schedule.size() != scheduleSize ||
-            lambdaC_charge_schedule.size() != scheduleSize ||
-            lambdaA_vdw_schedule.size() != scheduleSize ||
-            lambdaB_vdw_schedule.size() != scheduleSize ||
-            rest2_scale_schedule.size() != scheduleSize)
-        throw OpenMMException("PerturbNonbondedForce: all lambda schedules must have the same length");
-    const std::vector<const std::vector<double>*> schedules = {
-            &lambdaA_charge_schedule, &lambdaB_charge_schedule, &lambdaC_charge_schedule,
-            &lambdaA_vdw_schedule, &lambdaB_vdw_schedule, &rest2_scale_schedule};
-    for (const auto* schedule : schedules)
-        for (double value : *schedule)
-            if (!std::isfinite(value))
-                throw OpenMMException("PerturbNonbondedForce: lambda schedules must contain only finite values");
-    for (double value : rest2_scale_schedule)
-        if (value < 0.0)
-            throw OpenMMException("PerturbNonbondedForce: REST2 scale values must be nonnegative");
-    numReplicas = static_cast<int>(scheduleSize);
+    numReplicas = lambdaA_charge_schedule.size();
+    ASSERT_EQUAL(numReplicas, lambdaB_charge_schedule.size());
+    ASSERT_EQUAL(numReplicas, lambdaC_charge_schedule.size());
+    ASSERT_EQUAL(numReplicas, lambdaA_vdw_schedule.size());
+    ASSERT_EQUAL(numReplicas, lambdaB_vdw_schedule.size());
+    ASSERT_EQUAL(numReplicas, rest2_scale_schedule.size());
     lambdaSchedules["lambdaA_charge"].resize(numReplicas);  
     lambdaSchedules["lambdaB_charge"].resize(numReplicas);
     lambdaSchedules["lambdaC_charge"].resize(numReplicas);

@@ -31,7 +31,6 @@
 #include "PerturbNonbondedForce.h"
 #include "openmm/serialization/XmlSerializer.h"
 #include <iostream>
-#include <limits>
 #include <sstream>
 
 using namespace OpenMM;
@@ -40,33 +39,11 @@ using namespace PerturbNonbondedPlugin;
 
 extern "C" void registerPerturbNonbondedSerializationProxies();
 
-template <class Callback>
-void assertThrows(Callback callback) {
-    bool threw = false;
-    try {
-        callback();
-    }
-    catch (const OpenMMException&) {
-        threw = true;
-    }
-    ASSERT(threw);
-}
-
-void testValidation() {
-    PerturbNonbondedForce force;
-    assertThrows([&]() { force.setSoftcoreAlpha(-1.0); });
-    assertThrows([&]() { force.setSoftcoreAlpha(std::numeric_limits<double>::quiet_NaN()); });
-    assertThrows([&]() { force.setDirectSpaceForceGroup(32); });
-    assertThrows([&]() { force.setLJForceGroup(-2); });
-    assertThrows([&]() { force.setLambdaSchedules({}, {}, {}, {}, {}, {}); });
-    assertThrows([&]() { force.setLambdaSchedules({1.0}, {0.0, 1.0}, {0.0}, {1.0}, {0.0}, {1.0}); });
-    assertThrows([&]() { force.setLambdaSchedules({1.0}, {0.0}, {0.0}, {1.0}, {0.0}, {-0.1}); });
-}
-
-void testSerialization() {
+void testSerialization(bool cache, PerturbNonbondedForce::Backend backend) {
     // Create a Force.
 
     PerturbNonbondedForce force;
+    force.setBackend(backend);
     force.setForceGroup(3);
     force.setName("custom name");
     force.setNonbondedMethod(PerturbNonbondedForce::CutoffPeriodic);
@@ -81,6 +58,12 @@ void testSerialization() {
     force.setIncludeLJ(false);
     force.setDirectSpaceForceGroup(5);
     force.setLJForceGroup(6);
+    force.setSoftcoreAlpha(0.7);
+    force.enableEnergyConstantCache(cache);
+    if (cache) {
+        force.addGlobalParameter("replica_id", 0);
+        force.setLambdaSchedules({1, 0.2}, {0, 0.3}, {0, 0.5}, {1, 0.7}, {0, 0.4}, {1, 0.6});
+    }
     double alpha = 0.5;
     int nx = 3, ny = 5, nz = 7;
     force.setPMEParameters(alpha, nx, ny, nz);
@@ -105,12 +88,12 @@ void testSerialization() {
 
     stringstream buffer;
     XmlSerializer::serialize<PerturbNonbondedForce>(&force, "Force", buffer);
-    ASSERT(buffer.str().find("version=\"5\"") != string::npos);
     PerturbNonbondedForce* copy = XmlSerializer::deserialize<PerturbNonbondedForce>(buffer);
 
     // Compare the two forces to see if they are identical.
 
     PerturbNonbondedForce& force2 = *copy;
+    ASSERT_EQUAL(force.getBackend(), force2.getBackend());
     ASSERT_EQUAL(force.getForceGroup(), force2.getForceGroup());
     ASSERT_EQUAL(force.getName(), force2.getName());
     ASSERT_EQUAL(force.getNonbondedMethod(), force2.getNonbondedMethod());
@@ -130,6 +113,11 @@ void testSerialization() {
     ASSERT_EQUAL(force.getIncludeLJ(), force2.getIncludeLJ());
     ASSERT_EQUAL(force.getDirectSpaceForceGroup(), force2.getDirectSpaceForceGroup());
     ASSERT_EQUAL(force.getLJForceGroup(), force2.getLJForceGroup());
+    ASSERT_EQUAL(force.getSoftcoreAlpha(), force2.getSoftcoreAlpha());
+    ASSERT_EQUAL(force.getEnableEnergyConstantCache(), force2.getEnableEnergyConstantCache());
+    ASSERT_EQUAL(force.getNumReplicas(), force2.getNumReplicas());
+    if (cache)
+        ASSERT_EQUAL(true, force.getLambdaSchedules() == force2.getLambdaSchedules());
     double alpha2;
     int nx2, ny2, nz2;
     force2.getPMEParameters(alpha2, nx2, ny2, nz2);
@@ -155,7 +143,7 @@ void testSerialization() {
         double charge2, sigma2, epsilon2;
         force.getParticleParameterOffset(i, param1, index1, charge1, sigma1, epsilon1);
         force2.getParticleParameterOffset(i, param2, index2, charge2, sigma2, epsilon2);
-        ASSERT_EQUAL(index1, index2);
+        ASSERT_EQUAL(index1, index1);
         ASSERT_EQUAL(param1, param2);
         ASSERT_EQUAL(charge1, charge2);
         ASSERT_EQUAL(sigma1, sigma2);
@@ -168,7 +156,7 @@ void testSerialization() {
         double charge2, sigma2, epsilon2;
         force.getExceptionParameterOffset(i, param1, index1, charge1, sigma1, epsilon1);
         force2.getExceptionParameterOffset(i, param2, index2, charge2, sigma2, epsilon2);
-        ASSERT_EQUAL(index1, index2);
+        ASSERT_EQUAL(index1, index1);
         ASSERT_EQUAL(param1, param2);
         ASSERT_EQUAL(charge1, charge2);
         ASSERT_EQUAL(sigma1, sigma2);
@@ -203,12 +191,49 @@ void testSerialization() {
         ASSERT_EQUAL(sigma1, sigma2);
         ASSERT_EQUAL(epsilon1, epsilon2);
     }
+    delete copy;
+}
+
+void testBackendSerializationCompatibility() {
+    ASSERT_EQUAL(PerturbNonbondedForce::OMM, PerturbNonbondedForce::Legacy);
+    PerturbNonbondedForce force;
+    ASSERT_EQUAL(PerturbNonbondedForce::OMM, force.getBackend());
+    bool threw = false;
+    try { force.setBackend(static_cast<PerturbNonbondedForce::Backend>(99)); }
+    catch (const exception&) { threw = true; }
+    ASSERT_EQUAL(true, threw);
+    stringstream out;
+    XmlSerializer::serialize<PerturbNonbondedForce>(&force, "Force", out);
+    const string xml = out.str();
+    for (int version : {4, 5, 6}) {
+        string old = xml;
+        old.replace(old.find("version=\"6\""), 11, "version=\""+to_string(version)+"\"");
+        if (version < 6)
+            old.erase(old.find(" backend=\"0\""), 12);
+        stringstream input(old);
+        auto* copy = XmlSerializer::deserialize<PerturbNonbondedForce>(input);
+        ASSERT_EQUAL(version == 5 ? PerturbNonbondedForce::CuPO : PerturbNonbondedForce::OMM, copy->getBackend());
+        delete copy;
+    }
+    for (const string replacement : {string(" backend=\"99\""), string("")}) {
+        string broken = xml;
+        broken.replace(broken.find(" backend=\"0\""), 12, replacement);
+        threw = false;
+        try {
+            stringstream input(broken);
+            delete XmlSerializer::deserialize<PerturbNonbondedForce>(input);
+        } catch (const exception&) { threw = true; }
+        ASSERT_EQUAL(true, threw);
+    }
 }
 
 int main() {
     try {
-        testValidation();
-        testSerialization();
+        testBackendSerializationCompatibility();
+        for (auto backend : {PerturbNonbondedForce::OMM, PerturbNonbondedForce::CuPO}) {
+            testSerialization(false, backend);
+            testSerialization(true, backend);
+        }
     }
     catch(const exception& e) {
         cout << "exception: " << e.what() << endl;

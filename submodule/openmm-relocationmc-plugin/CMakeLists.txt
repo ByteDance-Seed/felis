@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: CC-BY-NC-4.0
 
 cmake_minimum_required(VERSION 3.18)
-project(OpenMMRelocationMCPlugin VERSION 0.1.0 LANGUAGES CXX)
+project(OpenMMRelocationMCPlugin VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CTest)
@@ -17,9 +17,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 find_path(OPENMM_INCLUDE_DIR openmm/Context.h
     HINTS "${OPENMM_DIR}/include"
     REQUIRED)
-find_path(OPENMM_CUDA_INCLUDE_DIR openmm/cuda/CudaKernelSources.h
-    HINTS "${OPENMM_DIR}/include"
-    REQUIRED)
 find_library(OPENMM_LIBRARY OpenMM
     HINTS "${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}" "${OPENMM_DIR}/lib"
     REQUIRED)
@@ -27,6 +24,7 @@ add_library(OpenMM::OpenMM UNKNOWN IMPORTED)
 set_target_properties(OpenMM::OpenMM PROPERTIES
     IMPORTED_LOCATION "${OPENMM_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${OPENMM_INCLUDE_DIR}")
+set(RELOCATIONMC_OPENMM_TARGET OpenMM::OpenMM)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${OPENMM_DIR}" CACHE PATH "Installation prefix" FORCE)
@@ -50,7 +48,7 @@ target_include_directories(${SHARED_RELOCATIONMC_TARGET}
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/serialization/include")
-target_link_libraries(${SHARED_RELOCATIONMC_TARGET} PUBLIC OpenMM::OpenMM)
+target_link_libraries(${SHARED_RELOCATIONMC_TARGET} PUBLIC ${RELOCATIONMC_OPENMM_TARGET})
 set_target_properties(${SHARED_RELOCATIONMC_TARGET} PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
@@ -70,28 +68,34 @@ if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
 
-set(PERTURB_NONBONDED_HEADER "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/PerturbNonbondedForce.h")
-set(PERTURB_NONBONDED_INTERNAL_HEADER "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/internal/PerturbNonbondedForceImpl.h")
-set(PERTURB_NONBONDED_CORE_LIBRARY "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}/libPerturbNonbondedPlugin${CMAKE_SHARED_LIBRARY_SUFFIX}")
-set(PERTURB_NONBONDED_CUDA_LIBRARY "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins/libPerturbNonbondedForceCUDA${CMAKE_SHARED_LIBRARY_SUFFIX}")
-foreach(required_file
-        "${PERTURB_NONBONDED_HEADER}"
-        "${PERTURB_NONBONDED_INTERNAL_HEADER}"
-        "${PERTURB_NONBONDED_CORE_LIBRARY}"
-        "${PERTURB_NONBONDED_CUDA_LIBRARY}")
-    if(NOT EXISTS "${required_file}")
-        message(FATAL_ERROR
-            "RelocationMC requires a pre-installed CUDA-enabled PerturbNonbondedPlugin. "
-            "Missing: ${required_file}. Install PerturbNonbondedPlugin first or set "
-            "PERTURB_NONBONDED_INSTALL_DIR to its installation prefix.")
-    endif()
-endforeach()
+option(RELOCATIONMC_BUILD_CUDA_LIB "Build the CUDA implementation" ON)
+if(RELOCATIONMC_BUILD_CUDA_LIB)
+    find_path(OPENMM_CUDA_INCLUDE_DIR openmm/cuda/CudaKernelSources.h
+        HINTS "${OPENMM_DIR}/include"
+        REQUIRED)
+    set(PERTURB_NONBONDED_HEADER "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/PerturbNonbondedForce.h")
+    set(PERTURB_NONBONDED_INTERNAL_HEADER "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/internal/PerturbNonbondedForceImpl.h")
+    set(PERTURB_NONBONDED_CORE_LIBRARY "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}/libPerturbNonbondedPlugin${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(PERTURB_NONBONDED_CUDA_LIBRARY "${PERTURB_NONBONDED_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins/libPerturbNonbondedForceCUDA${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    foreach(required_file
+            "${PERTURB_NONBONDED_HEADER}"
+            "${PERTURB_NONBONDED_INTERNAL_HEADER}"
+            "${PERTURB_NONBONDED_CORE_LIBRARY}"
+            "${PERTURB_NONBONDED_CUDA_LIBRARY}")
+        if(NOT EXISTS "${required_file}")
+            message(FATAL_ERROR
+                "RelocationMC requires a pre-installed CUDA-enabled PerturbNonbondedPlugin. "
+                "Missing: ${required_file}. Install PerturbNonbondedPlugin first or set "
+                "PERTURB_NONBONDED_INSTALL_DIR to its installation prefix.")
+        endif()
+    endforeach()
 
-find_package(CUDAToolkit REQUIRED)
-find_library(OPENMM_CUDA_LIBRARY OpenMMCUDA
-    HINTS "${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins" "${OPENMM_DIR}/lib/plugins"
-    REQUIRED)
-add_subdirectory(platforms/cuda)
+    find_package(CUDAToolkit REQUIRED)
+    find_library(OPENMM_CUDA_LIBRARY OpenMMCUDA
+        HINTS "${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins" "${OPENMM_DIR}/lib/plugins"
+        REQUIRED)
+    add_subdirectory(platforms/cuda)
+endif()
 
 option(BUILD_PYTHON_WRAPPERS "Build the Python API" ON)
 if(BUILD_PYTHON_WRAPPERS)

@@ -31,7 +31,8 @@ target_link_libraries(_PerturbNonbondedPlugin PRIVATE
 set_target_properties(_PerturbNonbondedPlugin PROPERTIES
     PREFIX ""
     LIBRARY_OUTPUT_DIRECTORY "${PERTURB_PYTHON_PACKAGE_DIR}"
-    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}")
+    BUILD_RPATH "${CMAKE_BINARY_DIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/lib"
+    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/lib")
 
 add_custom_target(PythonInstall ALL
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -49,3 +50,46 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/PerturbNonbondedPlugin/testPluginInstallation.py"
     "${PERTURB_PYTHON_PACKAGE_DIR}/PerturbNonbondedPlugin.py"
     DESTINATION "${PERTURB_NONBONDED_PYTHON_INSTALL_DIR}/PerturbNonbondedPlugin")
+
+if(BUILD_TESTING AND TARGET PerturbNonbondedForceReference)
+    set(_PERTURB_PYTEST_PYTHONPATH "${CMAKE_CURRENT_BINARY_DIR}")
+    if(DEFINED ENV{PYTHONPATH} AND NOT "$ENV{PYTHONPATH}" STREQUAL "")
+        set(_PERTURB_PYTEST_PYTHONPATH "${_PERTURB_PYTEST_PYTHONPATH}:$ENV{PYTHONPATH}")
+    endif()
+
+    set(_PERTURB_PYTEST_LD_DIRS "${CMAKE_BINARY_DIR}:${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}:${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins")
+    if(DEFINED ENV{LD_LIBRARY_PATH} AND NOT "$ENV{LD_LIBRARY_PATH}" STREQUAL "")
+        set(_PERTURB_PYTEST_LD_DIRS "${_PERTURB_PYTEST_LD_DIRS}:$ENV{LD_LIBRARY_PATH}")
+    endif()
+
+    add_test(
+        NAME TestPythonReferenceSchedules_Reference
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "PYTHONPATH=${_PERTURB_PYTEST_PYTHONPATH}"
+            "LD_LIBRARY_PATH=${_PERTURB_PYTEST_LD_DIRS}"
+            "PYTHONSAFEPATH=1"
+            "PERTURB_REFERENCE_PLUGIN_LIBRARY=$<TARGET_FILE:PerturbNonbondedForceReference>"
+            "${Python3_EXECUTABLE}" -m pytest -v -m "not cuda"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_schedules.py"
+    )
+    set_tests_properties(TestPythonReferenceSchedules_Reference PROPERTIES
+        LABELS "Reference;CPU;Python"
+    )
+
+    if(TARGET PerturbNonbondedForceCUDA)
+        add_test(
+            NAME TestPythonReferenceSchedules_CUDA
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "PYTHONPATH=${_PERTURB_PYTEST_PYTHONPATH}"
+                "LD_LIBRARY_PATH=${_PERTURB_PYTEST_LD_DIRS}"
+                "PYTHONSAFEPATH=1"
+                "PERTURB_REFERENCE_PLUGIN_LIBRARY=$<TARGET_FILE:PerturbNonbondedForceReference>"
+                "PERTURB_CUDA_PLUGIN_LIBRARY=$<TARGET_FILE:PerturbNonbondedForceCUDA>"
+                "${Python3_EXECUTABLE}" -m pytest -v -m "cuda"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_schedules.py"
+        )
+        set_tests_properties(TestPythonReferenceSchedules_CUDA PROPERTIES
+            LABELS "CUDA;GPU;Python"
+        )
+    endif()
+endif()

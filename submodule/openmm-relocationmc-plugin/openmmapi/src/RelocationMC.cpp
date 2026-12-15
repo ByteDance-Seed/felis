@@ -15,7 +15,7 @@ using std::vector;
 RelocationMC::RelocationMC(double temperature, double sphereRadius, int exchangeFrequency,
         int numCandidateSitesPerExchange) : temperature(temperature), sphereRadius(sphereRadius),
         exchangeFrequency(exchangeFrequency), numCandidateSitesPerExchange(numCandidateSitesPerExchange),
-        protocolVersion(MTM), randomSeed(0), orientationsEnabled(true), useCavityBias(false),
+        protocolVersion(Legacy), randomSeed(0), useOMMShadowContext(false), orientationsEnabled(true), useCavityBias(true),
         useLegacyAsymmetricEnergies(false), verbose(false) {
     setName("RelocationMC");
     setTemperature(temperature);
@@ -40,6 +40,14 @@ void RelocationMC::setProtocolVersion(ProtocolVersion protocol) {
 
 RelocationMC::ProtocolVersion RelocationMC::getProtocolVersion() const {
     return protocolVersion;
+}
+
+void RelocationMC::setUseOMMShadowContext(bool enabled) {
+    useOMMShadowContext = enabled;
+}
+
+bool RelocationMC::getUseOMMShadowContext() const {
+    return useOMMShadowContext;
 }
 
 void RelocationMC::setTemperature(double value) {

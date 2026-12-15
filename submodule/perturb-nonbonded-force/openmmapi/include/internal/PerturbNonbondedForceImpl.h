@@ -61,6 +61,7 @@ public:
     std::map<std::string, double> getDefaultParameters();
     std::vector<std::string> getKernelNames();
     void updateParametersInContext(ContextImpl& context, int firstParticle, int lastParticle, int firstException, int lastException);
+    size_t getParameterUpdateVersion() const { return parameterUpdateVersion; }
     void getPMEParameters(double& alpha, int& nx, int& ny, int& nz) const;
     void getLJPMEParameters(double& alpha, int& nx, int& ny, int& nz) const;
     /**
@@ -130,12 +131,14 @@ public:
             CudaArrayDevicePointer energies);
     void setParticleQueryBlockPruning(bool enabled);
 private:
+    size_t parameterUpdateVersion = 0;
     class ErrorFunction;
     class EwaldErrorFunction;
     static int findZero(const ErrorFunction& f, int initialGuess);
     static double evalIntegral(double r, double rs, double rc, double sigma);
     const PerturbNonbondedForce& owner;
     Kernel kernel;
+    PerturbNonbondedForce::Backend activeBackend;
     int recipForceGroup;
     bool includeDirectSpace;
 };

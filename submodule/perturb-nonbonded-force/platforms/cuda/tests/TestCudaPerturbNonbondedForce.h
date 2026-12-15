@@ -39,7 +39,7 @@ OpenMM::CudaPlatform platform;
 extern "C" OPENMM_EXPORT void registerPerturbNonbondedReferenceKernelFactories();
 
 void initializeTests(int argc, char** argv) { 
-    OpenMM::CudaPerturbNonbondedKernelFactory* factory = new OpenMM::CudaPerturbNonbondedKernelFactory();
+    CudaPerturbNonbondedKernelFactory* factory = new CudaPerturbNonbondedKernelFactory();
     platform.registerKernelFactory(PerturbNonbondedPlugin::CalcPerturbNonbondedForceKernel::Name(), factory);
     
     if (argc > 1)
