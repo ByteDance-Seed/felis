@@ -524,12 +524,14 @@ def _add_alchemical_nonbonded_force(osys: System, gk: GlobalKeys):
 def _add_perturb_nonbonded_force(osys: System,
                                  gk: GlobalKeys,
                                  customLambdaSchedules: Optional[dict] = None,
-                                 softcore_alpha: float = 0.5):
+                                 softcore_alpha: Optional[float] = None):
     validate_relocation_mc_backend(gk, enable_perturb_nonbonded=True)
     ab_ligatoms = gk.ab.ligatoms
     if ab_ligatoms is None:
         logger.info("No ligand atoms found, perturb_nonbonded_force not added.")
         return
+    if softcore_alpha is None:
+        softcore_alpha = getattr(gk.openmm, "softcore_alpha", 1.0)
     nbforce = get_force_from_system_by_name(osys, "NonbondedForce")
     natoms = osys.getNumParticles()
     hot_atoms = _add_alchem_torsion_force(osys, gk)
@@ -615,9 +617,15 @@ def _make_perturb_nonbonded_force(
     alchem_water_chargeB = dict() # key: atom index, value: charge for state B. Used for perturbing alchemical water charges.
 
     perturb_nonbonded_force = PerturbNonbondedForce()
-    perturb_nonbonded_force.setBackend(
-        PerturbNonbondedForce.CuPO if use_cupo else PerturbNonbondedForce.OMM
-    )
+    if hasattr(perturb_nonbonded_force, "setBackend") and hasattr(PerturbNonbondedForce, "OMM"):
+        perturb_nonbonded_force.setBackend(
+            PerturbNonbondedForce.CuPO if use_cupo else PerturbNonbondedForce.OMM
+        )
+    elif use_cupo:
+        raise RuntimeError(
+            "CuPO Perturb backend requested, but installed PerturbNonbondedPlugin "
+            "does not support backend selection (missing setBackend/CuPO)."
+        )
 
     lig_total_charge = 0.0
     for idx in alchem_atoms:
@@ -709,9 +717,10 @@ def _make_perturb_nonbonded_force(
 
             perturb_nonbonded_force.addParticle(chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isREST2)
 
-    perturb_nonbonded_force.setSoftcoreAlpha(1.0)
+    perturb_nonbonded_force.setSoftcoreAlpha(float(softcore_alpha))
     perturb_nonbonded_force.setNonbondedMethod(PerturbNonbondedForce.PME)
     perturb_nonbonded_force.setCutoffDistance(nbforce.getCutoffDistance())
+    perturb_nonbonded_force.setEwaldErrorTolerance(nbforce.getEwaldErrorTolerance())
     if use_cupo:
         # CuPO's exclusion correction uses the periodic minimum image. FELIS
         # already evaluates the physical 1-4 replacement CustomBondForces with
@@ -939,6 +948,17 @@ def validate_relocation_mc_backend(gk: GlobalKeys, *, enable_perturb_nonbonded: 
         raise ValueError("relocation_mc.use_omm_shadow_context must be a boolean")
     if not gk.relocation_mc.enable:
         return
+    rmc_temp = getattr(gk.relocation_mc, "temperature_K", None)
+    if rmc_temp is not None and not math.isclose(
+        float(rmc_temp),
+        float(gk.integrator.targetT_K),
+        rel_tol=0.0,
+        abs_tol=1.0e-9,
+    ):
+        raise ValueError(
+            "relocation_mc.temperature_K must match integrator.targetT_K "
+            "when RelocationMC is enabled to preserve equilibrium sampling"
+        )
     if gk.openmm.nonbonded_backend != "openmm":
         effective = f"nonbonded_backend='{gk.openmm.nonbonded_backend}'"
     elif not enable_perturb_nonbonded:
@@ -954,14 +974,17 @@ def validate_relocation_mc_backend(gk: GlobalKeys, *, enable_perturb_nonbonded: 
 
 
 def _validate_relocation_mc_force_backend(perturb_force, plugin, *, use_omm_shadow_context=False):
-    backend = perturb_force.getBackend()
     force_type = plugin.PerturbNonbondedForce
-    if backend == force_type.OMM:
+    if not hasattr(perturb_force, "getBackend") or not hasattr(force_type, "OMM"):
         use_cupo = False
-    elif backend == force_type.CuPO:
-        use_cupo = True
     else:
-        raise _relocation_mc_backend_error(f"unknown actual Perturb backend {backend}")
+        backend = perturb_force.getBackend()
+        if backend == force_type.OMM:
+            use_cupo = False
+        elif backend == force_type.CuPO:
+            use_cupo = True
+        else:
+            raise _relocation_mc_backend_error(f"unknown actual Perturb backend {backend}")
     if use_cupo != use_omm_shadow_context:
         raise _relocation_mc_backend_error(
             f"{'CuPO' if use_cupo else 'OMM'} on the actual PerturbNonbondedForce; "
@@ -1149,7 +1172,7 @@ def _get_nvidia_dynamics():
 
 def _add_monte_carlo_barostat(osys: System, gk: GlobalKeys) -> None:
     itg = gk.integrator
-    if not itg.npt:
+    if not itg.npt or MinimizeRelaxOption(itg.minimize) != MinimizeRelaxOption.none:
         return
     targetP_bar = itg.targetP_bar
     targetT_K = itg.targetT_K
@@ -1192,18 +1215,22 @@ def _get_system_topology(gk: GlobalKeys) -> tuple[System, Topology]:
         if gk.integrator.hmr is not None:
             _patch_openmm_gromacstopfile_hmr_water_resnames()
             hmr_mass = gk.integrator.hmr * unit.amu
+        nonbonded_cutoff_nm = getattr(gk.openmm, "nonbonded_cutoff_nm", 1.0)
+        ewald_error_tolerance = getattr(gk.openmm, "ewald_error_tolerance", 0.0005)
+        rigid_water = bool(getattr(gk.openmm, "rigid_water", True))
+        dispersion_correction = bool(getattr(gk.openmm, "dispersion_correction", True))
         topfile = GromacsTopFile(gk.filename.sys, periodicBoxVectors=pbcvecs)
         osys: System = topfile.createSystem(nonbondedMethod=ff.PME,
-                                            nonbondedCutoff=1.0 * unit.nanometer,
+                                            nonbondedCutoff=nonbonded_cutoff_nm * unit.nanometer,
                                             constraints=ff.HBonds,
-                                            rigidWater=True,
-                                            ewaldErrorTolerance=0.0005,
+                                            rigidWater=rigid_water,
+                                            ewaldErrorTolerance=ewald_error_tolerance,
                                             removeCMMotion=False,
                                             hydrogenMass=hmr_mass,
                                             switchDistance=None)
         nbforce: NonbondedForce = get_force_from_system_by_name(osys, "NonbondedForce")
         if nbforce:
-            nbforce.setUseDispersionCorrection(False)
+            nbforce.setUseDispersionCorrection(dispersion_correction)
         return osys, topfile.topology
     else:
         raise NotImplementedError(f"unknown params_ecosystem {gk.openmm.params_ecosystem}")
@@ -1293,6 +1320,15 @@ def get_integrator(gk: GlobalKeys) -> Integrator:
         oitg.setConstraintTolerance(itg.constraint_tol)
         logger.info("NV LangevinMiddleIntegrator, COM removal every step")
         return oitg
+    if (
+        MinimizeRelaxOption(itg.minimize) == MinimizeRelaxOption.none
+        and IntegratorNameOption(name) != IntegratorNameOption.LangevinMiddleIntegrator
+    ):
+        raise ValueError(
+            "Production MD requires LangevinMiddleIntegrator; "
+            "BrownianIntegrator and FIRE2 are restricted to minimization/relaxation "
+            "(integrator.minimize=3 or 4)"
+        )
     if IntegratorNameOption(name) == IntegratorNameOption.LangevinMiddleIntegrator:
         targetT_K = itg.targetT_K
         friction_1_ps = itg.friction_1_ps

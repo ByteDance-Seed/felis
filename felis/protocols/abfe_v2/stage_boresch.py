@@ -36,7 +36,8 @@ class ABStageExecution_boresch_em_v2(ABStageExecutionBase):
         if stage not in planned_stages:
             return
 
-        em_version = acfg.md_pro_em_version
+        cfg = acfg.for_stage(stage)
+        em_version = cfg.md_pro_em_version
         cmd = [
             "python3",
             "-m",
@@ -47,7 +48,11 @@ class ABStageExecution_boresch_em_v2(ABStageExecutionBase):
             "s:filename.crd:prepare/sysB.gro",
             "s:dir.trj:trj",
             f"i:integrator.minimize:{em_version}",
-            "i:integrator.nsnapshots:20",
+            f"i:integrator.nsnapshots:{cfg.md_em_nsnapshots}",
+            f"i:integrator.nstep_per_snapshot:{cfg.md_em_nstep_per_snapshot}",
+            *cfg.integrator_common_tkv(include_npt=False, include_dt_hmr=False),
+            *cfg.openmm_common_tkv(include_hremd=False),
+            *cfg.relaxation_dynamics_tkv(em_version),
         ]
         if job_context.run_one_call(cmd) != 0:
             raise RuntimeError("Boresch energy minimization failed")
@@ -59,12 +64,13 @@ class ABStageExecution_boresch_em_v2(ABStageExecutionBase):
 @ABStageExecutionRegister(ABStage.boresch_npt_v2)
 class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
 
-    def __init__(self, acfg: ABFEInputConfig, sdf_abs: str, np: int = 4, n_states: int = 4, discard: int = 100, **kwargs):
+    def __init__(self, acfg: ABFEInputConfig, sdf_abs: str, np: int = 4, n_states: int = None, discard: int = None, **kwargs):
         super().__init__(**kwargs)
         self._acfg = acfg
-        self._discard = discard
+        stage_cfg = acfg.for_stage(ABStage.boresch_npt_v2)
+        self._discard = stage_cfg.boresch_discard_frames if discard is None else discard
         self._sdf_abs = sdf_abs
-        self._n_states = n_states
+        self._n_states = stage_cfg.boresch_n_states if n_states is None else n_states
 
     def exec(self):
         stage = self.stage
@@ -75,17 +81,20 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
         if stage not in planned_stages:
             return
 
-        if acfg.boresch_sampling_protocol == "hremd_same_temperature":
+        cfg = acfg.for_stage(stage)
+        if cfg.boresch_sampling_protocol == "hremd_same_temperature":
             self._exec_hremd()
-        elif acfg.boresch_sampling_protocol == "long_npt":
+        elif cfg.boresch_sampling_protocol == "long_npt":
             self._exec_long_npt()
         else:
-            raise ValueError(f"Unknown boresch_sampling_protocol: {acfg.boresch_sampling_protocol}")
+            raise ValueError(f"Unknown boresch_sampling_protocol: {cfg.boresch_sampling_protocol}")
 
         job_context.write_stage_done(stage)
 
-    def _base_tkv(self, nsnapshots: int) -> list[str]:
-        acfg = self._acfg
+    def _stage_cfg(self) -> ABFEInputConfig:
+        return self._acfg.for_stage(self.stage)
+
+    def _base_tkv(self, cfg: ABFEInputConfig, nsnapshots: int) -> list[str]:
         sdf_abs = self._sdf_abs
         return [
             f"s:filename.monomer:{sdf_abs}",
@@ -94,18 +103,14 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
             "s:filename.crd:trj/sysB_boresch_em.pdb",
             "s:filename.atom_ids:prepare/sysB_atom_ids.json",
             "s:dir.trj:trj",
-            f"i:openmm.checkpoint_interval:{acfg.md_checkpoint_interval}",
-            f"i:openmm.exchange_interval:{acfg.md_exchange_interval}",
-            f"s:openmm.tmp_directory:{acfg.omm_tmp_directory}",
-            "i:integrator.npt:1",
-            acfg.dt_tkv(),
-            acfg.hmr_tkv(),
+            *cfg.openmm_common_tkv(include_hremd=True),
+            *cfg.integrator_common_tkv(include_npt=True, include_dt_hmr=True),
             f"i:integrator.nsnapshots:{nsnapshots}",
-            f"i:integrator.nstep_per_snapshot:{acfg.md_boresch_traj_interval}",
+            f"i:integrator.nstep_per_snapshot:{cfg.md_boresch_traj_interval}",
         ]
 
     def _exec_long_npt(self):
-        acfg = self._acfg
+        cfg = self._stage_cfg()
         job_context = self._job_context
         discard = self._discard
 
@@ -117,17 +122,19 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
             "prepare/sysB_ab_ligatoms.json",
             "--tkv",
         ]
-        cmd.extend(self._base_tkv(nsnapshots=acfg.md_boresch_nsnapshots * 4))
-        cmd.extend(acfg.backend_tkv())
-        cmd.extend(["--rextkv", "f:integrator.targetT_K:298.15"])
+        cmd.extend(self._base_tkv(cfg, nsnapshots=cfg.md_boresch_nsnapshots * self._n_states))
+        cmd.extend(cfg.backend_tkv())
+        cmd.extend(["--rextkv", f"f:integrator.targetT_K:{cfg.md_temperature_K}"])
 
-        cuda_device_ids = get_visible_cuda_devices()
-        if cuda_device_ids:
-            device_id = cuda_device_ids[0]
+        if cfg.omm_platform == "CUDA":
+            cuda_device_ids = get_visible_cuda_devices()
+            if cuda_device_ids:
+                device_id = cuda_device_ids[0]
+            else:
+                raise ValueError("No visible CUDA devices found.")
+            boresch_npt_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=[device_id])
         else:
-            raise ValueError("No visible CUDA devices found.")
-
-        boresch_npt_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=[device_id])
+            boresch_npt_cmd = cmd
         if job_context.run_one_call(boresch_npt_cmd) != 0:
             raise RuntimeError("Boresch long NPT simulation failed")
 
@@ -138,7 +145,7 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
         discard_initial_trajectory_frames(gk, trj_dcd, discard)
 
     def _exec_hremd(self):
-        acfg = self._acfg
+        cfg = self._stage_cfg()
         job_context = self._job_context
         n_states = self._n_states
         discard = self._discard
@@ -156,18 +163,20 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
             "prepare/sysB_ab_ligatoms.json",
             "--tkv",
         ]
-        cmd.extend(self._base_tkv(nsnapshots=acfg.md_boresch_nsnapshots))
-        cmd.extend(acfg.backend_tkv())
+        cmd.extend(self._base_tkv(cfg, nsnapshots=cfg.md_boresch_nsnapshots))
+        cmd.extend(cfg.backend_tkv())
         cmd.extend(["--rextkv"])
-        cmd.extend(["f:integrator.targetT_K:298.15"] * n_states)
+        cmd.extend([f"f:integrator.targetT_K:{cfg.md_temperature_K}"] * n_states)
 
-        cuda_device_ids = get_visible_cuda_devices()
-        if cuda_device_ids:
-            gpu_ids = cuda_device_ids
+        if cfg.omm_platform == "CUDA":
+            cuda_device_ids = get_visible_cuda_devices()
+            if cuda_device_ids:
+                gpu_ids = cuda_device_ids
+            else:
+                raise ValueError("No visible CUDA devices found.")
+            boresch_npt_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
         else:
-            raise ValueError("No visible CUDA devices found.")
-
-        boresch_npt_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
+            boresch_npt_cmd = cmd
         if job_context.run_one_call(boresch_npt_cmd) != 0:
             raise RuntimeError("Boresch HREMD simulation failed")
 
@@ -195,7 +204,8 @@ class ABStageExecution_boresch_post_process_v2(ABStageExecutionBase):
         if stage not in planned_stages:
             return
 
-        kr, ka, kdih = acfg.k_r_a_dih
+        cfg = acfg.for_stage(stage)
+        kr, ka, kdih = cfg.k_r_a_dih
         lig_sdf = str(Path(acfg.sdffile).absolute())
         sys_top = os.path.join(job_context.prepare_dir, "sysB.top")
         trj_dcd = os.path.join(job_context.trj_dir, "sysB_boresch_npt.dcd")
@@ -217,6 +227,7 @@ class ABStageExecution_boresch_post_process_v2(ABStageExecutionBase):
                 trj_dcd=trj_dcd,
                 atom_ids_json=os.path.join(job_context.prepare_dir, "sysB_atom_ids.json"),
                 outdir=job_context.prepare_dir,
+                temperature_K=cfg.md_temperature_K,
             )
         finally:
             gen_restrn_logger.removeHandler(gen_restrn_handler)

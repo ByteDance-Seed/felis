@@ -43,16 +43,16 @@ def test_default_construction_values():
 
     # integrator defaults
     assert gk.integrator.name == "LangevinMiddleIntegrator"
-    assert gk.integrator.dt_ps == 0.002
-    assert gk.integrator.constraint_tol == 1e-8
+    assert gk.integrator.dt_ps == 0.004
+    assert gk.integrator.constraint_tol == 1e-6
     assert gk.integrator.friction_1_ps == 0.5
-    assert gk.integrator.nstep_per_snapshot == 500
-    assert gk.integrator.nsnapshots == 1
+    assert gk.integrator.nstep_per_snapshot == 125000
+    assert gk.integrator.nsnapshots == 10
     assert gk.integrator.targetT_K == 298.15
     assert gk.integrator.targetP_bar == 1.01325
-    assert gk.integrator.npt == 0
+    assert gk.integrator.npt == 1
     assert gk.integrator.npt_mc_freq == 25
-    assert gk.integrator.hmr is None
+    assert gk.integrator.hmr == 3.0
 
     # openmm defaults
     assert gk.openmm.platform == "CUDA"
@@ -61,11 +61,16 @@ def test_default_construction_values():
     assert gk.openmm.perturb_nonbonded_lrc is True
     assert gk.openmm.params_ecosystem == "gromacs"
     assert gk.openmm.checkpoint_interval == 125000
+    assert gk.openmm.exchange_interval == 100
 
     # posres defaults
     assert gk.posres.atoms is None
-    assert gk.posres.k_kcal == 25.0
+    assert gk.posres.k_kcal == 100.0
     assert gk.posres.tol_angstrom == 0.5
+
+    # relocation_mc defaults (False at low-level GlobalKeys so vanilla/EM stay valid)
+    assert gk.relocation_mc.enable is False
+    assert gk.relocation_mc.use_omm_shadow_context is False
 
     # boresch defaults
     assert gk.boresch.ligatoms is None

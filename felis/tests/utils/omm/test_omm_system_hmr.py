@@ -163,6 +163,9 @@ def test_zero_charge_change_skips_alchemical_water_selection(
         def setCutoffDistance(self, _distance):
             pass
 
+        def setEwaldErrorTolerance(self, _tol):
+            pass
+
         def setUseDispersionCorrection(self, enabled):
             self.use_dispersion_correction = enabled
 
@@ -333,6 +336,9 @@ def test_relocation_mc_exclusions_match_built_perturb_force(monkeypatch, ligand_
             pass
 
         def setCutoffDistance(self, _distance):
+            pass
+
+        def setEwaldErrorTolerance(self, _tol):
             pass
 
         def setUseDispersionCorrection(self, enabled):

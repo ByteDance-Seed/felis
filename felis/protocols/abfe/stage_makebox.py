@@ -24,7 +24,13 @@ def prepare_system(outdir: str,
                    cofactor_sdfs: list[str] = None,
                    cofactor_itps: list[str] = None,
                    pro_ionic_strength: float = 0.0,
-                   water_model: str = "tip3p"):
+                   water_model: str = "tip3p",
+                   sol_ionic_strength: float = 0.0,
+                   solvent_ions: list[str] = None,
+                   pro_box_padding_nm: float = 1.0,
+                   sol_box_padding_nm: float = 1.2,
+                   posres_k_kcal: float = 100.0,
+                   posres_tol_angstrom: float = 0.5):
     assert os.path.isfile(sdf)
     assert os.path.isfile(itp)
     assert Path(sdf).stem == Path(itp).stem
@@ -33,6 +39,8 @@ def prepare_system(outdir: str,
         cofactor_sdfs = []
     if cofactor_itps is None:
         cofactor_itps = []
+    if solvent_ions is None:
+        solvent_ions = ["NA", "CL"]
     assert len(cofactor_sdfs) == len(cofactor_itps)
 
     check_water_model_compatibility([protop, *cofactor_itps], water_model)
@@ -66,7 +74,7 @@ def prepare_system(outdir: str,
         ligand_atoms = ligands_dict[ligands_keys[0]][0]
         with open(sysX_abjson, "w") as fw:
             dump_config({"ab": {"ligatoms": ligand_atoms}}, fw)
-        posres_dict = {"atoms": [], "k_kcal": 100.0, "tol_angstrom": 0.5}
+        posres_dict = {"atoms": [], "k_kcal": posres_k_kcal, "tol_angstrom": posres_tol_angstrom}
         protein_heavy_dict = atom_ids["protein_heavy"]
         protein_heavy_keys_list = list(protein_heavy_dict)
         if len(protein_heavy_keys_list):
@@ -88,11 +96,11 @@ def prepare_system(outdir: str,
         # "ligand_itps": [],
         # "output_dir": "",
         "solvent_or_gas": "solvent",
-        "solvent_ions": ["NA", "CL"],
+        "solvent_ions": list(solvent_ions),
         "solvent_concentration": pro_ionic_strength,
         "move_solute_to_box_center": True,
         "box_creation_mode": "padding",
-        "box_padding": 1.0,
+        "box_padding": pro_box_padding_nm,
         "water_model": water_model,
     }
     ligand_dict_template = {
@@ -100,11 +108,11 @@ def prepare_system(outdir: str,
         # "ligand_itps": [],
         # "output_dir": "",
         "solvent_or_gas": "solvent",
-        "solvent_ions": ["NA", "CL"],
-        "solvent_concentration": 0.0,
+        "solvent_ions": list(solvent_ions),
+        "solvent_concentration": sol_ionic_strength,
         "move_solute_to_box_center": True,
         "box_creation_mode": "padding",
-        "box_padding": 1.2,
+        "box_padding": sol_box_padding_nm,
         "water_model": water_model,
     }
     os.makedirs(outdir, exist_ok=True)
@@ -124,7 +132,7 @@ class ABStageExecution_makebox(ABStageExecutionBase):
         stage = self.stage
         planned_stages = self._planned_stages
         job_context = self._job_context
-        acfg = self._acfg
+        acfg = self._acfg.for_stage(stage)
         sdf_abs = self._sdf_abs
 
         if stage not in planned_stages:
@@ -140,6 +148,12 @@ class ABStageExecution_makebox(ABStageExecutionBase):
             cofactor_itps=acfg.cofitps,
             pro_ionic_strength=acfg.pro_ionic_strength,
             water_model=acfg.water_model,
+            sol_ionic_strength=acfg.sol_ionic_strength,
+            solvent_ions=acfg.solvent_ions,
+            pro_box_padding_nm=acfg.pro_box_padding_nm,
+            sol_box_padding_nm=acfg.sol_box_padding_nm,
+            posres_k_kcal=acfg.posres_k_kcal,
+            posres_tol_angstrom=acfg.posres_tol_angstrom,
         )
         shutil.copy(sdf_abs, job_context.prepare_dir)
         shutil.copy(acfg.itpfile, job_context.prepare_dir)

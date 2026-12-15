@@ -384,6 +384,26 @@ def make_run_hremd_fn(
             )
 
         num_lambdas = len(lam_list)
+        if hasattr(acfg, "openmm_common_tkv") and hasattr(acfg, "integrator_common_tkv"):
+            runtime_tkv = [
+                *acfg.openmm_common_tkv(
+                    include_hremd=True,
+                    checkpoint_interval=checkpoint_interval,
+                    exchange_interval=exchange_interval,
+                ),
+                *acfg.integrator_common_tkv(include_npt=True, include_dt_hmr=True),
+            ]
+        else:
+            runtime_tkv = [
+                f"i:openmm.checkpoint_interval:{checkpoint_interval}",
+                f"i:openmm.exchange_interval:{exchange_interval}",
+                f"s:openmm.tmp_directory:{acfg.omm_tmp_directory}",
+                "i:integrator.npt:1",
+                acfg.dt_tkv(),
+                acfg.hmr_tkv(),
+            ]
+        if hasattr(acfg, "relocation_mc_tkv"):
+            runtime_tkv.extend(acfg.relocation_mc_tkv())
         common_cmd = [
             "python3", "-m", "felis.app.dyn.repex_v2",
             "--cfg",
@@ -397,12 +417,7 @@ def make_run_hremd_fn(
             "s:filename.crd:prepare/sysB_em.pdb",
             "s:filename.atom_ids:prepare/sysB_atom_ids.json",
             "s:dir.trj:trj",
-            f"i:openmm.checkpoint_interval:{checkpoint_interval}",
-            f"i:openmm.exchange_interval:{exchange_interval}",
-            f"s:openmm.tmp_directory:{acfg.omm_tmp_directory}",
-            "i:integrator.npt:1",
-            acfg.dt_tkv(),
-            acfg.hmr_tkv(),
+            *runtime_tkv,
             f"i:integrator.nstep_per_snapshot:{traj_interval}",
             f"i:integrator.nsnapshots:{nsnapshots}",
             "--rextkv",

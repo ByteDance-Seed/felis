@@ -14,6 +14,7 @@ ap.add_argument("--workdir", type=str, default=None)
 ap.add_argument("--systop", type=str, default=None)
 ap.add_argument("--trjdcd", type=str, default=None)
 ap.add_argument("--atom-ids-json", type=str, default=None)
+ap.add_argument("--temperature-k", type=float, default=None)
 args = ap.parse_args()
 
 if __name__ == "__main__":
@@ -56,4 +57,5 @@ if __name__ == "__main__":
                                 sys_top=sys_top,
                                 trj_dcd=trj_dcd,
                                 atom_ids_json=atom_ids_json,
-                                outdir=outdir)
+                                outdir=outdir,
+                                temperature_K=args.temperature_k)

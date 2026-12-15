@@ -16,7 +16,7 @@ from felis.tests.protocols.abfe.test_stage_sys_v2_hmr import _make_stage_context
 @pytest.mark.parametrize('backend', ['omm', 'cupo'])
 @pytest.mark.parametrize('dynamics', ['openmm', 'nvidia'])
 def test_backend_tkv_roundtrip(backend, dynamics):
-    config = ABFEInputConfig(perturb_nonbonded_backend=backend, dynamics_backend=dynamics)
+    config = ABFEInputConfig(perturb_nonbonded_backend=backend, dynamics_backend=dynamics, rmc_enable=False, rmc_use_omm_shadow_context=False)
     gk = GlobalKeys()
     for flag in config.backend_tkv():
         gk.update_by_tkv(flag)
@@ -34,9 +34,9 @@ def test_backend_tkv_roundtrip(backend, dynamics):
     {'perturb_nonbonded_lrc': 'true'},
     {'rmc_use_omm_shadow_context': 1},
     {'rmc_enable': 'false'},
-    {'rmc_enable': True, 'perturb_nonbonded_backend': 'cupo'},
-    {'rmc_use_omm_shadow_context': True},
-    {'rmc_use_omm_shadow_context': True, 'rmc_enable': True},
+    {'rmc_enable': True, 'perturb_nonbonded_backend': 'cupo', 'rmc_use_omm_shadow_context': False},
+    {'rmc_use_omm_shadow_context': True, 'rmc_enable': False},
+    {'rmc_use_omm_shadow_context': True, 'rmc_enable': True, 'perturb_nonbonded_backend': 'omm'},
 ])
 def test_invalid_backend_combinations_fail_before_subprocess(kwargs):
     with pytest.raises(ValueError):
@@ -150,6 +150,8 @@ def test_backend_tkv_override_keeps_lrc_and_dynamics_and_rejects_invalid():
         perturb_nonbonded_backend='cupo',
         perturb_nonbonded_lrc=False,
         dynamics_backend='nvidia',
+        rmc_enable=False,
+        rmc_use_omm_shadow_context=False,
     )
     flags = acfg.backend_tkv(perturb_nonbonded_backend='omm')
     gk = GlobalKeys()

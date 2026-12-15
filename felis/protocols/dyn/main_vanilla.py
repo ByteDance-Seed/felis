@@ -55,8 +55,8 @@ def mainfunc(gk: GlobalKeys):
         new_kelvin = 0.0
         while new_kelvin < targetT:
             new_kelvin += 10.0
-            osim.integrator.setTemperature(new_kelvin)
-            osim.context.setVelocitiesToTemperature(new_kelvin)
+            osim.integrator.setTemperature(new_kelvin * unit.kelvin)
+            osim.context.setVelocitiesToTemperature(new_kelvin * unit.kelvin)
             osim.step(n_em_steps)
             logger.info(f"Equilibrated {n_em_steps} steps at {new_kelvin} Kelvin")
     elif MinimizeRelaxOption(gk.integrator.minimize) == MinimizeRelaxOption.brownian:

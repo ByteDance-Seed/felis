@@ -10,9 +10,12 @@ from felis.protocols.boresch.dg_correction import BR_correction_2023
 def calc_restraints(
     boresch_cfg_json: str,
     outdir: str,
+    temperature_K: float = None,
 ):
     gk = GlobalKeys()
     gk.update_by_cfg(boresch_cfg_json)
+    if temperature_K is not None:
+        gk.integrator.targetT_K = float(temperature_K)
     gk.check()
 
     harmonic = True

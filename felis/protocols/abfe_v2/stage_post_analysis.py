@@ -67,6 +67,7 @@ class ABStageExecution_post_analysis_v2(ABStageExecutionBase):
         calc_restraints(
             boresch_cfg_json=f"{job_context.prepare_dir}/{BORESCH_CFG_JSON}",
             outdir=job_context.analysis_dir,
+            temperature_K=self._acfg.for_stage(stage).md_temperature_K,
         )
 
         job_context.write_stage_done(stage)

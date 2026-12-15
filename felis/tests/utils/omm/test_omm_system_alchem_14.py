@@ -68,6 +68,9 @@ def fixture_plugin_instances(monkeypatch):
         def setCutoffDistance(self, distance):
             self.settings["cutoff"] = distance
 
+        def setEwaldErrorTolerance(self, tol):
+            self.settings["ewald_error_tolerance"] = tol
+
         def setBackend(self, backend):
             self.settings["backend"] = backend
 

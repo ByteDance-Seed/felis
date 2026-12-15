@@ -75,6 +75,12 @@ def _installed_perturb_force():
         if exc.name != "PerturbNonbondedPlugin":
             raise
         pytest.skip("Optional PerturbNonbondedPlugin is not installed; unit contracts still run")
+    if not (
+        hasattr(PerturbNonbondedForce, "setBackend")
+        and hasattr(PerturbNonbondedForce, "OMM")
+        and hasattr(PerturbNonbondedForce, "CuPO")
+    ):
+        pytest.skip("Installed PerturbNonbondedPlugin is OMM-only without CuPO backend API")
     return PerturbNonbondedForce
 
 
@@ -119,6 +125,7 @@ def test_builder_lrc_is_explicit_not_inherited_from_source(backend, enabled, per
     from felis.utils.omm.omm_system import _make_perturb_nonbonded_force
     source = mm.NonbondedForce()
     source.setUseDispersionCorrection(not enabled)
+    source.setEwaldErrorTolerance(1e-4)
     source.addParticle(0, .3, .5)
     schedule = {"lambdaA_charge": [1.], "lambdaB_charge": [0.],
                 "lambdaC_charge": [0.], "lambdaA_vdw": [1.],
@@ -127,6 +134,7 @@ def test_builder_lrc_is_explicit_not_inherited_from_source(backend, enabled, per
         source, 1, [0], schedule, 0, OHH_list=[], enable_alchem_water=False,
         use_cupo=(backend == "cupo"), use_dispersion_correction=enabled)
     assert force.getUseDispersionCorrection() is enabled
+    assert force.getEwaldErrorTolerance() == pytest.approx(1e-4)
     assert source.getUseDispersionCorrection() is (not enabled)
     xml = mm.XmlSerializer.serialize(force)
     assert 'dispersionCorrection="%d"' % int(enabled) in xml

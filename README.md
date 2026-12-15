@@ -117,6 +117,7 @@ and installation options.
 For optional backend configuration (CuPO Perturb HREMD, native CuPO vanilla MD,
 NVIDIA dynamics, and RelocationMC OMM shadow mode), see the guides under
 [`docs/`](docs/):
+- [ABFE v2 TOML configuration reference](docs/abfe_toml_reference.md) (see also `recipes/default_abfe.toml` and `recipes/openmm_native_abfe.toml`)
 - [ABFE CuPO backend options](docs/abfe_cupo_backend.md)
 - [CuPO PerturbNonbonded HREMD](docs/cupo_perturb_hremd.md)
 - [Native CuPO vanilla MD](docs/cupo_native_vanilla.md)
@@ -170,9 +171,12 @@ bash run.sh
 ```
 
 The script prepares input files from `pl_bfe_dataset` and runs the full ABFE workflow.
-The example configuration includes a documented RelocationMC section with
-`rmc_enable: false`. Enable it only after installing RelocationMCPlugin; the
-setting applies only to the protein/sysB leg.
+The example configuration enables RelocationMC by default (`rmc_enable: true`),
+which applies only to the protein/sysB leg and requires `RelocationMCPlugin`
+to be installed (set `rmc_enable: false` to run without it). For stock OpenMM /
+CUDA 12 environments without CuPO or NVIDIA dynamics, use
+`recipes/openmm_native_abfe.toml` (or set `perturb_nonbonded_backend: omm`,
+`dynamics_backend: openmm`, `rmc_use_omm_shadow_context: false`).
 
 ## License
 - FELIS-owned code and documentation are licensed under the [Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/), except where a file or directory states otherwise.

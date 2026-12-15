@@ -100,38 +100,39 @@ class GKIntegrator:
 
     Attributes:
         name: Integrator class name. Default is "LangevinMiddleIntegrator".
-        dt_ps: Time step in picoseconds. Default is 0.002 (2 fs).
-        constraint_tol: Constraint tolerance. Default is 1e-8.
+        dt_ps: Time step in picoseconds. Default is 0.004 (4 fs).
+        constraint_tol: Constraint tolerance. Default is 1e-6.
         friction_1_ps: Friction coefficient in 1/ps. Default is 0.5.
-        nstep_per_snapshot: Steps between trajectory snapshots. Default is 500.
-        nsnapshots: Number of snapshots to collect. Default is 1.
+        nstep_per_snapshot: Steps between trajectory snapshots. Default is 125000.
+        nsnapshots: Number of snapshots to collect. Default is 10.
         targetT_K: Target temperature in Kelvin. Default is 298.15.
         targetP_bar: Target pressure in bar. Default is 1.01325.
         minimize: Energy minimization protocol. Default is 0. See MinimizeRelaxOption.
-        npt: NPT ensemble flag (0=NVT, 1=NPT). Default is 0.
+        npt: NPT ensemble flag (0=NVT, 1=NPT). Default is 1.
         npt_mc_freq: Monte Carlo barostat frequency. Default is 25.
         randomseed: Random seed for reproducibility. Default is randomly generated.
-        hmr: Hydrogen mass repartitioning target hydrogen mass in amu. Default is None.
+        hmr: Hydrogen mass repartitioning target hydrogen mass in amu. Default is 3.0.
     """
 
     name: str = "LangevinMiddleIntegrator"
-    dt_ps: float = 0.002
-    constraint_tol: float = 1.e-8
+    dt_ps: float = 0.004
+    constraint_tol: float = 1.e-6
     friction_1_ps: float = 0.5
-    nstep_per_snapshot: int = 500
-    nsnapshots: int = 1
+    nstep_per_snapshot: int = 125000
+    nsnapshots: int = 10
     targetT_K: float = 298.15
     targetP_bar: float = 1.01325
     minimize: int = 0
-    npt: int = 0
+    npt: int = 1
     npt_mc_freq: int = 25
     randomseed: int = field(default_factory=lambda: random.randint(0, 2147483647))
-    hmr: float = None
+    hmr: float = 3.0
 
     def __post_init__(self):
         self.name = IntegratorNameOption(self.name).value
         self.minimize = MinimizeRelaxOption(self.minimize).value
         assert self.npt in (0, 1)
+        self.npt = int(self.npt)
 
 
 @dataclass
@@ -140,12 +141,12 @@ class GKPosres:
 
     Attributes:
         atoms: List of atom indices to restrain. None to disable restraints.
-        k_kcal: Restraint force constant in kcal/mol/A^2. Default is 25.0.
+        k_kcal: Restraint force constant in kcal/mol/A^2. Default is 100.0.
         tol_angstrom: Restraint tolerance in Angstroms. Default is 0.5.
     """
 
     atoms: list = None  # set None to disable
-    k_kcal: float = 25.
+    k_kcal: float = 100.0
     tol_angstrom: float = 0.5
 
 
@@ -281,8 +282,17 @@ class GKOpenMM:
         platform: Computation platform ("CUDA", "CPU", or "Reference"). Default is "CUDA".
         precision: Numerical precision for CUDA platform ("mixed" or "double"). Default is "mixed".
         params_ecosystem: Parameter file format (currently only "gromacs"). Default is "gromacs".
-        checkpoint_interval: Steps between checkpoint writes. Default is 50.
+        checkpoint_interval: Steps between checkpoint writes. Default is 125000.
+        exchange_interval: Steps between HREMD exchange attempts. Default is 100.
+        tmp_directory: Local temporary directory under /tmp for CUDA kernel compilation.
         resume: Resume HREMD from saved checkpoints when present. Default is True.
+        nonbonded_cutoff_nm: Nonbonded cutoff distance in nm. Default is 1.0.
+        ewald_error_tolerance: PME Ewald error tolerance. Default is 0.0005.
+        dispersion_correction: Whether to enable long-range LJ dispersion correction. Default is True.
+        rigid_water: Whether water molecules are kept rigid (SETTLE). Default is True.
+        softcore_alpha: Softcore Lennard-Jones alpha for PerturbNonbondedForce. Default is 1.0.
+        exchange_strategy: HREMD exchange pairing strategy ("neighbor"). Default is "neighbor".
+        enable_profiling: Enable HREMD timing breakdown logs. Default is False.
     """
 
     platform: str = "CUDA"
@@ -298,11 +308,22 @@ class GKOpenMM:
     dynamics_backend: str = "openmm"
     params_ecosystem: str = "gromacs"
     checkpoint_interval: int = 125000
-    exchange_interval: int = 250
+    exchange_interval: int = 100
     tmp_directory: str = "/tmp"
     resume: bool = True
+    nonbonded_cutoff_nm: float = 1.0
+    ewald_error_tolerance: float = 0.0005
+    dispersion_correction: bool = True
+    rigid_water: bool = True
+    softcore_alpha: float = 1.0
+    exchange_strategy: str = "neighbor"
+    enable_profiling: bool = False
 
     def __post_init__(self):
+        self.resume = bool(self.resume)
+        self.dispersion_correction = bool(self.dispersion_correction)
+        self.rigid_water = bool(self.rigid_water)
+        self.enable_profiling = bool(self.enable_profiling)
         assert self.platform in ("CUDA", "CPU", "Reference")
         if self.platform == "CUDA":
             assert self.precision in ("mixed", "double")
@@ -326,6 +347,12 @@ class GKOpenMM:
         if self.dynamics_backend == "nvidia" and (self.platform != "CUDA" or self.precision != "mixed"):
             raise ValueError("NVIDIA dynamics require CUDA platform with mixed precision")
         assert self.params_ecosystem in ("gromacs",)
+        assert self.nonbonded_cutoff_nm > 0.0, "openmm.nonbonded_cutoff_nm must be positive"
+        assert self.ewald_error_tolerance > 0.0, "openmm.ewald_error_tolerance must be positive"
+        assert self.softcore_alpha >= 0.0, "openmm.softcore_alpha must be non-negative"
+        assert self.exchange_strategy in ("neighbor",), (
+            f"Only 'neighbor' exchange strategy is supported, got: {self.exchange_strategy}"
+        )
 
 
 @dataclass
@@ -339,7 +366,10 @@ class GKRelocationMC:
     (sysB) together with the PerturbNonbondedForce.
 
     Attributes:
-        enable: Master switch. Default is False (off).
+        enable: Master switch. Default is False (off) at the low-level
+            GlobalKeys layer so vanilla MD / EM / Native CuPO paths do not
+            trigger Perturb-only RMC validation; ABFEInputConfig enables it
+            by default (rmc_enable=True) for sysB HREMD.
         use_omm_shadow_context: Explicit CuPO-only approximation: accept RMC moves
             using a persistent OMM shadow only, with no extra CuPO acceptance
             check. Equilibrium consistency with CuPO is not guaranteed.
@@ -381,6 +411,10 @@ class GKRelocationMC:
     def __post_init__(self):
         if type(self.use_omm_shadow_context) is not bool:
             raise ValueError("relocation_mc.use_omm_shadow_context must be a boolean")
+        self.enable = bool(self.enable)
+        self.orientations_enabled = bool(self.orientations_enabled)
+        self.use_cavity_bias = bool(self.use_cavity_bias)
+        self.exclude_alchemical_water = bool(self.exclude_alchemical_water)
         if not self.enable:
             return
         assert self.exchange_frequency > 0, "relocation_mc.exchange_frequency must be positive"
@@ -392,6 +426,8 @@ class GKRelocationMC:
         assert self.exclude_alchemical_water, "relocation_mc.exclude_alchemical_water must be true"
         if self.sphere_radius_nm is not None:
             assert self.sphere_radius_nm > 0.0, "relocation_mc.sphere_radius_nm must be positive"
+        if self.temperature_K is not None:
+            assert self.temperature_K > 0.0, "relocation_mc.temperature_K must be positive"
 
 
 def _update_by_dict(cls: Type[Any], obj: Any, data: dict) -> None:

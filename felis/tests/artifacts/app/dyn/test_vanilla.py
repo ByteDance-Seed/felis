@@ -54,7 +54,7 @@ def test_vanilla_simulation_artifacts(tmp_path: Path, crd, npt):
         assert identity["schema"] == 1
         assert identity["nonbonded_backend"] == "openmm"
         assert identity["dynamics_backend"] == "openmm"
-        assert identity["report_interval"] == 500
+        assert identity["report_interval"] == 125000
         for key in ("system_sha256", "integrator_sha256"):
             assert re.fullmatch(r"[0-9a-f]{64}", identity[key])
 

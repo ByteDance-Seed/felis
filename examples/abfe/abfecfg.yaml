@@ -9,9 +9,9 @@ outdir: tyk2_example
 water_model: tip3p
 
 # ABFE v2 production defaults: 5 ns per replica for both legs.
-md_integrator_hmr: 1.5
+md_integrator_hmr: 3.0
 md_integrator_dt_ps: 0.004
-md_exchange_interval: 250
+md_exchange_interval: 100
 md_traj_interval: 125000
 md_checkpoint_interval: 125000
 md_sol_nsnapshots: 10
@@ -20,10 +20,19 @@ md_pro_nsnapshots: 10
 md_boresch_nsnapshots: 300
 md_boresch_traj_interval: 2500
 
-# Optional RelocationMC enhanced water sampling. This is applied only to the
-# protein/sysB leg and requires the CUDA-enabled PerturbNonbondedPlugin and
-# RelocationMCPlugin to be installed. Keep disabled for the basic example.
-rmc_enable: false
+# RelocationMC enhanced water sampling (enabled by default). This is applied
+# only to the protein/sysB leg and requires the CUDA-enabled
+# PerturbNonbondedPlugin and RelocationMCPlugin to be installed. Set
+# rmc_enable: false if running without RelocationMCPlugin.
+# Default CuPO + NVIDIA dynamics backend (for OpenMM-native / CUDA 12 runs
+# without CuPO, use recipes/openmm_native_abfe.yaml or set
+# perturb_nonbonded_backend: omm, dynamics_backend: openmm,
+# rmc_use_omm_shadow_context: false).
+perturb_nonbonded_backend: cupo
+perturb_nonbonded_lrc: true
+dynamics_backend: nvidia
+rmc_enable: true
+rmc_use_omm_shadow_context: true
 rmc_exchange_frequency: 1000
 # Direct MTM proposal-pool size K. There is no legacy 60x expansion.
 rmc_num_candidate_sites: 16384
