@@ -6,6 +6,7 @@
 #include "openmm/OpenMMException.h"
 #include "openmm/internal/ContextImpl.h"
 #include <cmath>
+#include <chrono>
 #include <iomanip>
 #include <set>
 
@@ -73,7 +74,7 @@ string OpenMM::RelocationMCPlugin::formatMtmInitialBoxPoolWarning(
 }
 
 RelocationMCImpl::RelocationMCImpl(const RelocationMC& owner) : owner(owner),
-        protocolVersion(owner.getProtocolVersion()),
+        protocolVersion(owner.getProtocolVersion()), useOMMShadowContext(owner.getUseOMMShadowContext()),
         lastAutomaticAttemptStep(std::numeric_limits<long long>::min()), numAttempted(0), numInvoked(0) {
 }
 
@@ -133,12 +134,24 @@ bool RelocationMCImpl::isExchangeDue(const Context& context) const {
 }
 
 ExchangeResult RelocationMCImpl::performExchange(ContextImpl& context, bool* forcesInvalid) {
+    const auto totalStart = std::chrono::steady_clock::now();
     // Preserve the existing pre-attempt full-Hamiltonian evaluation that keeps
     // RelocationMC's reciprocal-space queries synchronized with the current
     // PerturbNonbondedForce PME grid.  ContextImpl avoids re-entering
     // updateContextState().  Verbose logging reuses this value at no added cost.
-    const double initialPotentialEnergy = context.calcForcesAndEnergy(false, true, 0xFFFFFFFF);
+    // In shadow mode only the shadow prepares its OMM energy/PME grid.
+    // Do not evaluate CuPO for an acceptance correction (explicitly uncorrected).
+    const double initialPotentialEnergy = useOMMShadowContext ? 0.0 :
+            context.calcForcesAndEnergy(false, true, 0xFFFFFFFF);
+    const auto preparationEnd = std::chrono::steady_clock::now();
     ExchangeResult result = kernel.getAs<CalcRelocationMCKernel>().attemptExchange(context, logStream);
+    const auto kernelEnd = std::chrono::steady_clock::now();
+    if (!useOMMShadowContext) {
+        result.energyPreparationSeconds = std::chrono::duration<double>(preparationEnd-totalStart).count();
+        result.kernelWallSeconds = std::chrono::duration<double>(kernelEnd-preparationEnd).count();
+    }
+    // In shadow mode retain the inner OMM prep/kernel timings, not the outer
+    // dispatch envelope (which also includes transfers and parent commit).
     // Record the protocol cached by this Context even when a platform kernel
     // returns before it can populate proposal diagnostics.
     result.protocolVersion = static_cast<int>(protocolVersion);
@@ -146,12 +159,14 @@ ExchangeResult RelocationMCImpl::performExchange(ContextImpl& context, bool* for
         *forcesInvalid = true;
     // The post-commit full Context evaluation is logging-only and therefore is
     // paid only for accepted verbose attempts.
-    const double updatedPotentialEnergy = owner.getVerbose() && result.accepted ?
+    const double updatedPotentialEnergy = owner.getVerbose() && result.accepted && !useOMMShadowContext ?
             context.calcForcesAndEnergy(false, true, 0xFFFFFFFF) : 0.0;
     ++numInvoked;
     if (result.attempted)
         ++numAttempted;
-    writeLog(result, initialPotentialEnergy, updatedPotentialEnergy);
+    result.totalWallSeconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now()-totalStart).count();
+    writeLog(context, result, initialPotentialEnergy, updatedPotentialEnergy);
     return result;
 }
 
@@ -168,15 +183,20 @@ void RelocationMCImpl::updateContextState(ContextImpl& context, bool& forcesInva
 
 void RelocationMCImpl::updateParametersInContext(ContextImpl& context) {
     validateConfiguration(context);
+    if (owner.getUseOMMShadowContext() != useOMMShadowContext)
+        throw OpenMMException("RelocationMC shadow mode changes require Context reinitialization.");
     if (owner.getProtocolVersion() != protocolVersion)
         throw OpenMMException("RelocationMC protocol changes require Context reinitialization.");
     kernel.getAs<CalcRelocationMCKernel>().copyParametersToContext(context, owner);
 }
 
-void RelocationMCImpl::writeLog(const ExchangeResult& result, double initialPotentialEnergy,
+void RelocationMCImpl::writeLog(ContextImpl& context, const ExchangeResult& result, double initialPotentialEnergy,
         double updatedPotentialEnergy) {
-    if (!owner.getVerbose())
+    if (!owner.getVerbose()) {
+        logStream.str("");
+        logStream.clear();
         return;
+    }
     if (owner.getLogFileName().empty())
         throw OpenMMException("RelocationMC verbose logging requires a log file name.");
     if (!logFile.is_open()) {
@@ -186,6 +206,23 @@ void RelocationMCImpl::writeLog(const ExchangeResult& result, double initialPote
         logFile << std::setprecision(17);
     }
     logFile << "-----" << numInvoked << "------\n";
+    if (useOMMShadowContext)
+        logFile << "acceptanceBackend=OMM useOMMShadowContext=1 cupoAcceptanceCorrection=0 samplingMode=uncorrected-mixed-Hamiltonian\n";
+    const auto replica = context.getParameters().find("replica_id");
+    const double replicaId = replica == context.getParameters().end() ? -1.0 : replica->second;
+    logFile << "timingSeconds"
+            << " totalWallSeconds=" << result.totalWallSeconds
+            << " parentSyncSeconds=" << result.parentSyncSeconds
+            << " stateDownloadSeconds=" << result.stateDownloadSeconds
+            << " stateUploadSeconds=" << result.stateUploadSeconds
+            << " energyPreparationSeconds=" << result.energyPreparationSeconds
+            << " kernelWallSeconds=" << result.kernelWallSeconds
+            << " shadowInnerWallSeconds=" << result.shadowInnerWallSeconds
+            << " parentCommitSeconds=" << result.parentCommitSeconds
+            << " contextStep=" << context.getOwner().getStepCount()
+            << " contextTimePs=" << context.getTime()
+            << " contextReplicaId=" << replicaId
+            << " timingSemantics=inclusive-nested logfileWriteExcluded=1\n";
     logFile << "attempted=" << result.attempted
             << " accepted=" << result.accepted
             << " proposalCount=" << numAttempted
@@ -208,8 +245,10 @@ void RelocationMCImpl::writeLog(const ExchangeResult& result, double initialPote
                 << " energyResidual_kJ_per_mol=" << result.energyResidual
                 << " isolatedReciprocalDelta_kJ_per_mol=" << result.isolatedReciprocalDelta << '\n';
     if (result.accepted) {
-        logFile << "initPotentialEnergy_kJ_per_mol=" << initialPotentialEnergy << '\n';
-        logFile << "updatedPotentialEnergy_kJ_per_mol=" << updatedPotentialEnergy << '\n';
+        if (!useOMMShadowContext) {
+            logFile << "initPotentialEnergy_kJ_per_mol=" << initialPotentialEnergy << '\n';
+            logFile << "updatedPotentialEnergy_kJ_per_mol=" << updatedPotentialEnergy << '\n';
+        }
         logFile << "deleteMoleculeEnergy_kJ_per_mol=" << result.deletedMoleculeEnergy << '\n';
         logFile << "insertMoleculeEnergy_kJ_per_mol=" << result.candidateMoleculeEnergy << '\n';
     }

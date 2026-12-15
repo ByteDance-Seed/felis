@@ -1,0 +1,651 @@
+# =============================================================================
+# FELIS Default ABFE Recipe (ABFE v2 / CuPO-Perturb + NVIDIA Dynamics)
+# =============================================================================
+#
+# This file dumps EVERY active YAML key accepted by ABFEInputConfig
+# (felis/protocols/abfe/config_types.py) with its exact default value.
+# Omitting any key in a user config (for example examples/abfe/abfecfg.yaml)
+# yields the identical default shown here:
+#   - perturb_nonbonded_backend: "cupo"     (CuPO on boresch_npt_v2 & sysB_v2;
+#                                            sysA_v2 automatically stays on "omm")
+#   - perturb_nonbonded_lrc: true           (analytical endpoint-tail LRC on)
+#   - dynamics_backend: "nvidia"            (nv_openmm_plugin integrator/barostat)
+#   - rmc_enable: true                      (sysB buried-water RelocationMC)
+#   - rmc_use_omm_shadow_context: true      (required for CuPO + RMC on sysB)
+#
+# Requirements: CUDA GPU with mixed precision, CuPO-enabled
+# PerturbNonbondedPlugin & RelocationMCPlugin, and nv_openmm_plugin.
+# For OpenMM-native / CUDA 12 environments without CuPO or nv_openmm_plugin,
+# use recipes/openmm_native_abfe.yaml instead.
+#
+# Usage:
+#   python3 -m felis.app.abfe --abfecfg recipes/default_abfe.yaml \
+#       --progro input/protein.gro --protop input/protein.top \
+#       --sdffile input/ligand.sdf --itpfile input/ligand.itp \
+#       --outdir output_dir
+#
+# All CLI flags correspond 1-to-1 to the keys below (--<key>) and override
+# values read from --abfecfg.
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 1. Input / Output & Workflow Control
+# -----------------------------------------------------------------------------
+
+# Path to the receptor structure file in GROMACS .gro format (may include
+# crystal waters or ions already merged with the protein). Required for a real
+# ABFE run; null here because this recipe is target-agnostic.
+progro: null
+
+# Path to the receptor topology file in GROMACS .top format matching progro.
+# Checked for water-model compatibility against water_model during makebox.
+protop: null
+
+# Optional list of cofactor 3D structure files (.sdf or .xyz) included in the
+# protein-leg (sysB) complex. Must have the same length as cofitps.
+# Default [] means no extra cofactors beyond progro/protop.
+cofsdfs: []
+
+# Optional list of cofactor GROMACS topology files (.itp) paired 1-to-1 with
+# cofsdfs. Default [] means no extra cofactors.
+cofitps: []
+
+# Path to the target ligand 3D structure file (.sdf). Its filename stem names
+# the per-ligand working directory (<outdir>/<stem>). Required at runtime.
+sdffile: null
+
+# Path to the target ligand GROMACS topology file (.itp). Its filename stem
+# must match sdffile. Required at runtime.
+itpfile: null
+
+# Output root directory where <outdir>/<ligand_stem> results are written.
+# When null, ABFEInputConfig.check() creates a temporary directory under $HOME.
+outdir: null
+
+# Optional local scratch root directory for staging execution. When null,
+# execution runs directly in outdir without an extra scratch copy; when set,
+# a temporary directory under $HOME is created and synchronized with outdir.
+tmpdir: null
+
+# Ordered list of workflow stages to execute.
+# Valid options:
+#   ["all"]  -> runs the standard production pipeline:
+#               makebox, boresch_em_v2, boresch_npt_v2, boresch_post_process_v2,
+#               sysA_em_v2, sysA_v2, sysB_em_v2, sysB_v2, post_analysis_v2
+#   Or an explicit subset of ABStage names, which can also include the optional
+#   preparatory stages sysA_opt_lambdas_v2 and sysB_opt_lambdas_v2.
+# Default ["all"] runs the complete standard ABFE workflow while skipping the
+# expensive optional lambda-optimization stages unless explicitly requested.
+stages: ["all"]
+
+# Extra environment variables injected into subprocesses as ["KEY:VALUE", ...],
+# e.g. ["HDF5_USE_FILE_LOCKING:FALSE"]. Default [] inherits the current shell
+# environment unchanged.
+env_list: []
+
+
+# -----------------------------------------------------------------------------
+# 2. System Preparation / Makebox (felis/protocols/abfe/stage_makebox.py)
+# -----------------------------------------------------------------------------
+
+# Explicit bulk water model used by bytemol SystemBuilder when solvating both
+# the water leg (sysA) and protein leg (sysB).
+# Valid options: "tip3p", "opc3" (case-insensitive).
+# Default "tip3p" matches standard AMBER/ByteFF/GROMACS protein force fields
+# and existing FELIS benchmark validations.
+water_model: "tip3p"
+
+# Added salt concentration for the protein-ligand complex (sysB), in mol/L (M).
+# Must be >= 0.0. Counterions are always added to neutralize the box; setting
+# 0.0 adds neutralizing counterions only, keeping system size and ionic noise
+# minimal by default.
+pro_ionic_strength: 0.0
+
+# Added salt concentration for the ligand-in-water leg (sysA), in mol/L (M).
+# Must be >= 0.0. Default 0.0 adds only neutralizing counterions so the water
+# leg remains compact and fast while maintaining net charge neutrality.
+sol_ionic_strength: 0.0
+
+# Pair of cation and anion residue names passed to bytemol SystemBuilder for
+# neutralization and ionic-strength salting.
+# Default ["NA", "CL"] uses standard monovalent Na+/Cl- ions supported across
+# GROMACS water/protein force-field topologies.
+solvent_ions: ["NA", "CL"]
+
+# Periodic box padding distance from solute to box edge for the protein-ligand
+# complex (sysB), in nanometers (nm). Must be > 0.0.
+# Default 1.0 nm ensures at least 2.0 nm between periodic images, which equals
+# 2x the default 1.0 nm nonbonded cutoff and avoids self-image artifacts.
+pro_box_padding_nm: 1.0
+
+# Periodic box padding distance from solute to box edge for the ligand-in-water
+# box (sysA), in nanometers (nm). Must be > 0.0.
+# Default 1.2 nm provides extra buffer for a small isolated ligand so box side
+# lengths remain comfortably larger than 2x the 1.0 nm nonbonded cutoff even
+# under NPT volume fluctuations.
+sol_box_padding_nm: 1.2
+
+# Flat-bottom harmonic position restraint force constant written to
+# sysA_posres.json / sysB_posres.json for restrained energy minimization, in
+# kcal/(mol*A^2). Must be >= 0.0.
+# Applied to protein heavy atoms (sysB) or ligand atoms (sysA).
+# Default 100.0 kcal/(mol*A^2) firmly holds the experimental binding pose
+# during initial clash removal without causing integration instabilities.
+posres_k_kcal: 100.0
+
+# Flat-bottom tolerance radius for position restraints during EM, in Angstroms
+# (A). No restoring force acts when displacement <= tol_angstrom. Must be >= 0.
+# Default 0.5 A permits minor local sidechain/ligand relaxation while keeping
+# the global binding pose intact.
+posres_tol_angstrom: 0.5
+
+
+# -----------------------------------------------------------------------------
+# 3. Energy Minimization & Relaxation (felis/protocols/dyn/main_vanilla.py)
+# -----------------------------------------------------------------------------
+
+# Minimization/relaxation protocol for the water leg (sysA_em_v2).
+# Valid options (int or name, case-insensitive via MinimizeRelaxOption):
+#   0 / "none"     : skip minimization (run plain MD)
+#   1 / "l_bfgs"   : OpenMM L-BFGS energy minimization (alias: "bfgs")
+#   2 / "heating"  : 1000-step L-BFGS + 10 K->targetT_K stepwise NVT heating
+#   3 / "brownian" : overdamped Brownian dynamics relaxation
+#   4 / "fire2"    : FIRE 2.0 damped-dynamics minimizer (alias: "fire2.0")
+# Default 2 (heating) gently equilibrates the small solvated ligand box from
+# 10 K up to md_temperature_K before production HREMD.
+md_sol_em_version: 2
+
+# Minimization/relaxation protocol for protein-leg EM stages (boresch_em_v2
+# and sysB_em_v2). Same valid options as md_sol_em_version.
+# Default 4 (fire2) uses the custom FIRE 2.0 minimizer, which robustly relieves
+# steric clashes in crowded protein-ligand pockets with rigid-bond constraints
+# where standard L-BFGS can stall.
+md_pro_em_version: 4
+
+# Number of relaxation/minimization reporting snapshots passed to vanilla.py
+# (integrator.nsnapshots) during EM stages. Must be > 0.
+# Note: brownian (3) and fire2 (4) also enforce a 100,000-step floor in
+# main_vanilla.py, while l_bfgs (1) uses nsnapshots * nstep_per_snapshot as
+# maxIterations. Default 20 (x 500 = 10,000 steps) matches legacy FELIS EM.
+md_em_nsnapshots: 20
+
+# Number of integration/minimization steps per EM reporting snapshot passed to
+# vanilla.py (integrator.nstep_per_snapshot). Must be > 0.
+# Default 500 provides frequent energy logging during Brownian/FIRE 2.0
+# relaxation and 10,000 max iterations for L-BFGS with md_em_nsnapshots=20.
+md_em_nstep_per_snapshot: 500
+
+
+# -----------------------------------------------------------------------------
+# 4. MD Integrator & Thermodynamic Ensemble
+#    (felis/configs/global_keys.py, felis/utils/omm/omm_system.py)
+# -----------------------------------------------------------------------------
+
+# OpenMM integrator class name for MD production and Boresch sampling.
+# Valid production option (case-insensitive via IntegratorNameOption):
+#   "LangevinMiddleIntegrator" (BrownianIntegrator and FIRE2 are EM-only and
+#   selected via md_sol_em_version / md_pro_em_version).
+# Default "LangevinMiddleIntegrator" (LFMiddle discretization) preserves exact
+# configurational sampling at 4 fs with HMR and exhibits much smaller timestep
+# discretization error than standard BAOAB/Langevin at large dt.
+md_integrator_name: "LangevinMiddleIntegrator"
+
+# MD integration timestep for Boresch sampling and HREMD production, in
+# picoseconds (ps). Must be > 0.0.
+# Note: EM stages intentionally retain GKIntegrator's 0.002 ps without HMR for
+# stability during clash removal and heating.
+# Default 0.004 ps (4 fs), paired with md_integrator_hmr=3.0 amu and HBonds
+# constraints, doubles throughput relative to 2 fs while remaining stable.
+md_integrator_dt_ps: 0.004
+
+# Hydrogen Mass Repartitioning (HMR) target mass for non-water hydrogens, in
+# atomic mass units (amu). Set null to disable HMR (retain topology H masses,
+# typically 1.008 amu). Must be > 0.0 when set.
+# Default 3.0 amu slows X-H bond/angle vibrations for robust 4 fs
+# integration; OpenMM's GromacsTopFile is patched in-memory so rigid water
+# (HOH/SOL/CRW) is excluded from HMR.
+md_integrator_hmr: 3.0
+
+# Relative tolerance for SHAKE/CCMA/SETTLE bond-length constraints passed to
+# LangevinMiddleIntegrator.setConstraintTolerance(). Dimensionless; must be > 0.
+# Default 1.0e-6 matches OpenMM's standard constraint tolerance, balancing
+# tight bond-length conservation across 4 fs timesteps with GPU performance.
+md_integrator_constraint_tol: 1.0e-6
+
+# Langevin thermostat collision/friction coefficient, in 1/ps. Must be >= 0.0.
+# Default 0.5 1/ps gives reliable thermalization without over-damping solvent
+# and ligand conformational diffusion.
+md_integrator_friction_1_ps: 0.5
+
+# Target thermodynamic temperature, in Kelvin (K). Must be > 0.0.
+# Used consistently across EM heating, Boresch NPT/HREMD sampling, analytical
+# Boresch restraint free-energy calculation (main_boresch_restraints.py and
+# main_fe_restraints.py), HREMD Metropolis exchanges, and RelocationMC fallback.
+# Default 298.15 K (25 C) is the standard biochemical reference temperature.
+md_temperature_K: 298.15
+
+# Target isotropic barostat pressure, in bar. Must be > 0.0.
+# Used by OpenMM MonteCarloBarostat and the P*V term in HREMD NPT exchanges.
+# Default 1.01325 bar equals 1 standard atmosphere (1 atm).
+md_pressure_bar: 1.01325
+
+# Ensemble flag for Boresch sampling and HREMD production:
+#   0 = NVT (constant volume, no barostat, with_pv=False)
+#   1 = NPT (constant pressure via MonteCarloBarostat, with_pv=True)
+# Default 1 (NPT) models experimental constant-pressure binding free energies
+# and accommodates box volume changes as the ligand is decoupled.
+md_npt: 1
+
+# Attempt frequency (in MD steps) for OpenMM MonteCarloBarostat volume moves
+# when md_npt=1. Must be > 0.
+# Default 25 steps (every 100 fs at dt=4 fs) is OpenMM's standard default and
+# maintains accurate density equilibration with negligible overhead.
+md_npt_mc_freq: 25
+
+# Optional integer base random seed for Langevin integrators and initial
+# velocity assignment (replica i receives seed + i in repex_v2). Must be >= 0
+# when set.
+# Default null generates a fresh random seed per run via GKIntegrator's default
+# factory so independent repeats sample uncorrelated trajectories.
+md_random_seed: null
+
+
+# -----------------------------------------------------------------------------
+# 5. OpenMM Platform, Backend & Nonbonded Settings
+#    (felis/configs/global_keys.py, felis/utils/omm/omm_system.py, hremd.py)
+# -----------------------------------------------------------------------------
+
+# OpenMM execution platform.
+# Valid options: "CUDA", "CPU", "Reference".
+# Default "CUDA" is required for production GPU throughput and for the
+# CUDA-accelerated PerturbNonbondedPlugin / RelocationMCPlugin kernels.
+omm_platform: "CUDA"
+
+# Floating-point precision mode for the CUDA platform.
+# Valid options (when omm_platform == "CUDA"): "mixed", "double".
+# Default "mixed" accumulates forces/integration in double precision while
+# computing pairwise forces in single precision, giving the best speed/accuracy
+# trade-off for free-energy calculations.
+omm_precision: "mixed"
+
+# PerturbNonbondedForce execution backend for protein-leg (sysB_v2,
+# sysB_opt_lambdas_v2) HREMD and Boresch NPT sampling (boresch_npt_v2).
+# Valid options: "omm", "cupo".
+# Default "cupo" enables NVIDIA CuPO-Perturb acceleration on boresch_npt_v2
+# and protein-leg HREMD (sysB_v2 / sysB_opt_lambdas_v2). Requires CUDA + mixed
+# precision, CuPO-enabled plugins, and rmc_use_omm_shadow_context=true when
+# rmc_enable=true. Solvent-leg stages (sysA_v2, sysA_opt_lambdas_v2) always
+# retain "omm" because small ~3 nm solvent boxes can violate CuPO's >=3
+# cells/axis cell-list requirement. Set "omm" (or use
+# recipes/openmm_native_abfe.yaml) for stock OpenMM CUDA execution.
+perturb_nonbonded_backend: "cupo"
+
+# Whether to enable analytical long-range Lennard-Jones dispersion correction
+# (LRC, endpoint-tail mixture) on PerturbNonbondedForce across Perturb HREMD
+# and Boresch sampling stages. Valid options: true, false.
+# Default true preserves the historical PerturbNonbondedForce Hamiltonian.
+perturb_nonbonded_lrc: true
+
+# Integrator and MonteCarloBarostat implementation across MD stages
+# (boresch_npt_v2, sysA_v2, sysA_opt_lambdas_v2, sysB_v2, sysB_opt_lambdas_v2,
+# plus LangevinMiddle-based relaxation modes none/l_bfgs/heating; Brownian
+# and FIRE2 relaxation always run on OpenMM). Valid options: "openmm", "nvidia".
+# Default "nvidia" uses nv_openmm_plugin NV LangevinMiddleIntegrator
+# (built-in every-step COM removal) and NV MonteCarloBarostat (requires CUDA +
+# mixed precision). Set "openmm" (or use recipes/openmm_native_abfe.yaml or
+# the stage-grouped recipes/default_abfe.toml) for per-stage control.
+dynamics_backend: "nvidia"
+
+# Force-field topology file ecosystem parsed by omm_system.py.
+# Valid options: "gromacs".
+# Default "gromacs" matches the .gro/.top/.itp files produced by makebox.
+omm_params_ecosystem: "gromacs"
+
+# Local directory root (must reside under /tmp) for per-rank OpenMM CUDA JIT
+# kernel compilation scratch directories during HREMD.
+# Default "/tmp" keeps temporary compilation files on fast local storage and
+# avoids contention across networked filesystems.
+omm_tmp_directory: "/tmp"
+
+# Whether HREMD automatically resumes from committed checkpoints in
+# records.sqlite when restarting an interrupted run.
+# Valid options: true, false.
+# Default true makes long GPU HREMD jobs fault-tolerant and restartable.
+omm_resume: true
+
+# Direct-space nonbonded cutoff distance for PME electrostatics, Lennard-Jones
+# interactions, and PerturbNonbondedForce / 1-4 custom forces, in nanometers
+# (nm). Must be > 0.0.
+# Default 1.0 nm (10 A) balances accuracy and speed and matches the 1.0 nm
+# protein box padding.
+omm_nonbonded_cutoff_nm: 1.0
+
+# Error tolerance controlling Particle Mesh Ewald (PME) reciprocal-space grid
+# spacing and Ewald alpha parameter in GromacsTopFile.createSystem() and
+# copied to PerturbNonbondedForce for the OMM/PME perturbation path (CuPO
+# uses its own electrostatics implementation). Dimensionless; must be > 0.0.
+# Default 0.0005 is OpenMM's standard accurate PME tolerance.
+omm_ewald_error_tolerance: 0.0005
+
+# Whether to enable OpenMM's isotropic analytical long-range Lennard-Jones
+# dispersion correction on the GROMACS NonbondedForce (used in EM / vanilla MD
+# and legacy non-perturb stages). Valid options: true, false.
+# Default true matches OpenMM's standard dispersion correction and keeps the
+# LJ Hamiltonian consistent with PerturbNonbondedForce (perturb_nonbonded_lrc=true).
+omm_dispersion_correction: true
+
+# Whether water molecules are constrained as rigid bodies (SETTLE) in
+# GromacsTopFile.createSystem(). Valid options: true, false.
+# Default true is required for 3-site rigid water models (TIP3P/OPC3), 4 fs
+# integration, and rigid-template RelocationMC moves.
+omm_rigid_water: true
+
+# Softcore Lennard-Jones alpha parameter passed to
+# PerturbNonbondedForce.setSoftcoreAlpha() to prevent endpoint singularities
+# as ligand vdW interactions vanish (lambdaA_vdw -> 0). Dimensionless; >= 0.0.
+# Default 1.0 matches the calibrated ABFE v2 lambda schedules in recipes.py.
+omm_softcore_alpha: 1.0
+
+
+# -----------------------------------------------------------------------------
+# 6. Boresch Restraint Sampling & Force Constants
+#    (felis/protocols/abfe_v2/stage_boresch.py, main_boresch_restraints.py)
+# -----------------------------------------------------------------------------
+
+# Sampling protocol used in boresch_npt_v2 to collect an unrestrained bound
+# protein-ligand trajectory for automatic Boresch anchor selection.
+# Valid options:
+#   "hremd_same_temperature" : boresch_n_states parallel identical-Hamiltonian
+#                              NPT replicas concatenated after discarding
+#                              boresch_discard_frames per replica.
+#   "long_npt"               : single-replica NPT trajectory of length
+#                              md_boresch_nsnapshots * boresch_n_states frames,
+#                              discarding boresch_discard_frames initial frames.
+# Default "hremd_same_temperature" improves conformational exploration of the
+# bound pose across multiple independent replicas in the same wall time.
+boresch_sampling_protocol: "hremd_same_temperature"
+
+# Number of trajectory snapshots collected per replica during boresch_npt_v2.
+# Must be > 0.
+# With md_boresch_traj_interval=2500 and dt=0.004 ps, each snapshot is 10 ps,
+# giving 300 * 10 ps = 3 ns per replica (12 ns aggregate over 4 states).
+md_boresch_nsnapshots: 300
+
+# MD steps between consecutive trajectory frames in boresch_npt_v2.
+# Must be > 0; when boresch_sampling_protocol == "hremd_same_temperature",
+# must be a multiple of md_exchange_interval and <= md_checkpoint_interval.
+# Default 2500 steps = 10 ps at dt=4 fs, providing well-decorrelated frames
+# for Boresch distance/angle/dihedral histogram fitting.
+md_boresch_traj_interval: 2500
+
+# Number of parallel identical states used in boresch_npt_v2 (for
+# "hremd_same_temperature", number of HREMD replicas; for "long_npt", length
+# multiplier on md_boresch_nsnapshots). Must be > 0.
+# Default 4 balances sampling diversity and GPU cost.
+boresch_n_states: 4
+
+# Number of initial trajectory frames discarded as equilibration before Boresch
+# anchor selection and ideal-geometry histogram fitting (applied per replica in
+# hremd_same_temperature, or at the start of the trajectory in long_npt).
+# Must be >= 0.
+# Default 100 frames (= 1 ns at 10 ps/frame) discards initial relaxation,
+# leaving 200 frames/replica (800 total frames across 4 states) for analysis.
+boresch_discard_frames: 100
+
+# Boresch restraint harmonic/periodic force constants [k_r, k_angle, k_dihedral]
+# in units of [kcal/(mol*A^2), kcal/(mol*rad^2), kcal/mol]. Must have length 3.
+# Default [2.0, 80.0, 80.0] keeps the decoupled ligand localized in the binding
+# pose while avoiding overly stiff restraints that hurt lambda overlap.
+k_r_a_dih: [2.0, 80.0, 80.0]
+
+
+# -----------------------------------------------------------------------------
+# 7. HREMD Production & Lambda Schedules
+#    (stage_sysA.py, stage_sysB.py, main_replica_exchange_v2.py, hremd.py)
+# -----------------------------------------------------------------------------
+
+# Optional path to a custom water-leg (sysA) lambda schedule JSON file
+# (7-column rows). Overrides both sysA_opt_lambdas_v2 output and built-in
+# recipes. Default null uses sysA_opt_lam.json if present, else recipes.py
+# (24 windows for neutral ligands, 32 windows for charged ligands).
+wat_lam_json: null
+
+# Optional path to a custom protein-leg (sysB) lambda schedule JSON file
+# (7-column rows; final window must have full restraint lambda = 1.0).
+# Default null uses sysB_opt_lam.json if present, else recipes.py
+# (80 windows for neutral ligands, 96 windows for charged ligands).
+pro_lam_json: null
+
+# Number of trajectory snapshots per replica for the water-leg (sysA_v2) HREMD
+# production run. Must be > 0.
+# With md_traj_interval=125000 and dt=0.004 ps (0.5 ns/snapshot), default 10
+# yields 5.0 ns per lambda window (1,250,000 steps per replica).
+md_sol_nsnapshots: 10
+
+# Number of trajectory snapshots per replica for the protein-leg (sysB_v2)
+# HREMD production run. Must be > 0.
+# With md_traj_interval=125000 and dt=0.004 ps (0.5 ns/snapshot), default 10
+# yields 5.0 ns per lambda window (1,250,000 steps per replica).
+md_pro_nsnapshots: 10
+
+# MD steps between trajectory frames during HREMD production (sysA_v2 and
+# sysB_v2). Must be a positive multiple of md_exchange_interval and
+# <= md_checkpoint_interval.
+# Default 125000 steps (= 500 ps at dt=4 fs) keeps DCD storage compact while
+# energy records for BAR are still logged every md_exchange_interval steps.
+md_traj_interval: 125000
+
+# MD steps between atomic HREMD checkpoint generations and SQLite commits.
+# Must be a positive multiple of md_exchange_interval, >= md_traj_interval,
+# and >= md_boresch_traj_interval (when boresch uses hremd_same_temperature).
+# Default 125000 steps (= 500 ps at dt=4 fs) aligns checkpoints with trajectory
+# flushes to minimize disk I/O overhead.
+md_checkpoint_interval: 125000
+
+# MD steps between neighbor replica-exchange attempts (and energy-matrix record
+# logging to records.sqlite). Must be > 0.
+# Default 100 steps (= 0.4 ps at dt=4 fs) gives rapid Hamiltonian mixing and
+# 12,500 BAR energy samples per 5 ns window.
+md_exchange_interval: 100
+
+# Replica-exchange pairing strategy in hremd.py.
+# Valid options: "neighbor" (alternating even/odd nearest-neighbor swaps).
+# Default "neighbor" avoids all-to-all energy evaluations by computing only
+# self, left, and right neighbor energies per chunk.
+hremd_exchange_strategy: "neighbor"
+
+# Whether to record per-phase HREMD wall-clock timing profiles (md_step,
+# energy_eval, exchange_decision, checkpoint_write, etc.).
+# Valid options: true, false.
+# Default false avoids extra timing/log I/O in routine production runs.
+hremd_enable_profiling: false
+
+
+# -----------------------------------------------------------------------------
+# 8. Optional Lambda Schedule Optimization
+#    (sysA_opt_lambdas_v2 / sysB_opt_lambdas_v2; only runs when explicitly
+#    listed in stages and wat_lam_json / pro_lam_json is null)
+# -----------------------------------------------------------------------------
+
+# Number of snapshots per short HREMD optimization iteration. Must be > 0.
+# Default 200 (with opt_lam_traj_interval=5000 and dt=4 fs -> 4 ns/iter)
+# gathers enough exchange statistics to estimate per-pair acceptance ratios.
+opt_lam_nsnapshots: 200
+
+# MD steps per snapshot during short optimization HREMD runs. Must be a
+# positive multiple of opt_lam_exchange_interval and
+# <= opt_lam_checkpoint_interval. Default 5000 steps (20 ps at dt=4 fs).
+opt_lam_traj_interval: 5000
+
+# MD steps between replica-exchange attempts during optimization HREMD runs.
+# Must be > 0. Default 1000 steps (4 ps at dt=4 fs).
+opt_lam_exchange_interval: 1000
+
+# MD steps between checkpoints during optimization HREMD runs. Must be a
+# positive multiple of opt_lam_exchange_interval and >= opt_lam_traj_interval.
+# Default 20000 steps (80 ps at dt=4 fs).
+opt_lam_checkpoint_interval: 20000
+
+# Maximum number of outer adaptive schedule-optimization iterations. Must be > 0.
+# Default 5 bounds optimization compute cost while allowing convergence.
+opt_lam_max_iter: 5
+
+# Relaxation/damping factor in (0, 1] applied when blending old and newly
+# proposed replica coordinates along the thermodynamic path.
+# Default 0.5 dampens statistical noise from short HREMD iterations.
+opt_lam_eta: 0.5
+
+# Sigmoid steepness parameter k (> 0) for parametric charge-phase lambda
+# spacing in lambda_schedule_optimizer.py. Default 8.0.
+opt_lam_charge_k: 8.0
+
+# Sigmoid inflection point x0 in (0, 1) for parametric charge-phase lambda
+# spacing. Default 0.5 (symmetric around midpoint).
+opt_lam_charge_x0: 0.5
+
+# Sigmoid steepness parameter k (> 0) for parametric vdW-phase lambda spacing
+# in lambda_schedule_optimizer.py. Default 8.0.
+opt_lam_vdw_k: 8.0
+
+# Sigmoid inflection point x0 in (0, 1) for parametric vdW-phase lambda
+# spacing. Default 0.5 (symmetric around midpoint).
+opt_lam_vdw_x0: 0.5
+
+
+# -----------------------------------------------------------------------------
+# 9. RelocationMC Enhanced Water Sampling (Protein Leg / sysB Only)
+#    (felis/configs/global_keys.py, felis/utils/omm/omm_system.py)
+# -----------------------------------------------------------------------------
+
+# Master switch for RelocationMC water enhanced sampling on sysB (requires
+# CUDA PerturbNonbondedPlugin and RelocationMCPlugin). Valid: true, false.
+# Default true enables buried-water exchange on the protein leg (sysB) by
+# default; set to false when running without RelocationMCPlugin.
+# Note: low-level GKRelocationMC.enable defaults to false so standalone
+# vanilla MD / EM / Native CuPO runs remain unaffected.
+rmc_enable: true
+
+# Explicit CuPO-only opt-in for RelocationMC: accept RMC moves using a
+# persistent OMM shadow Context without an extra CuPO acceptance check.
+# Valid options: true, false.
+# Default true is required whenever combining rmc_enable=true with the default
+# perturb_nonbonded_backend="cupo". Must be false when
+# perturb_nonbonded_backend="omm" or rmc_enable=false.
+# Note: OMM-only acceptance is an uncorrected mixed-Hamiltonian approximation
+# and does not guarantee exact equilibrium consistency with CuPO.
+rmc_use_omm_shadow_context: true
+
+# Number of MD steps between automatic RelocationMC water-move attempts when
+# rmc_enable=true. Must be > 0.
+# Default 1000 steps (= 4 ps at dt=4 fs) provides frequent buried-water
+# exchange without dominating MD step time.
+rmc_exchange_frequency: 1000
+
+# Multiple-Try Metropolis (MTM) candidate-site proposal pool size K passed
+# directly to RelocationMCPlugin as numCandidateSites (no 60x multiplier).
+# Must be > 0. Default 16384 gives high acceptance probability for inserting
+# water into tight protein pockets.
+rmc_num_candidate_sites: 16384
+
+# Additive solvent-shell offset (nm) added to the scaled ligand heavy-atom
+# extent when automatically deriving the inner relocation sphere radius:
+#   R = rmc_sphere_radius_scale * max_heavy_atom_pair_dist + offset_nm
+# Must be >= 0.0. Default 0.3 nm adds ~1 water solvation shell around ligand.
+rmc_sphere_radius_offset_nm: 0.3
+
+# Scale factor applied to the maximum minimum-image pairwise distance among
+# ligand heavy atoms when deriving the inner sphere radius. Must be > 0.0.
+# Default 0.5 converts the ligand heavy-atom diameter into a radius.
+rmc_sphere_radius_scale: 0.5
+
+# Optional explicit inner relocation sphere radius in nm. Must be > 0.0 when
+# set. Default null derives the radius automatically from the relaxed bound
+# ligand pose using rmc_sphere_radius_scale and rmc_sphere_radius_offset_nm.
+rmc_sphere_radius_nm: null
+
+# Optional explicit Metropolis temperature for RelocationMC moves, in Kelvin
+# (K). Default null inherits md_temperature_K. When rmc_enable=true and set
+# explicitly, it must match md_temperature_K to preserve equilibrium sampling.
+rmc_temperature_K: null
+
+# Random seed for the RelocationMC Monte Carlo sampler.
+# Default 20260829 provides deterministic water-move proposals for a given
+# starting structure.
+rmc_random_seed: 20260829
+
+# Legacy compatibility flag validated by the fixed MTM protocol; must stay true
+# whenever rmc_enable=true.
+rmc_orientations_enabled: true
+
+# Legacy compatibility flag validated by the fixed MTM protocol; must stay
+# false whenever rmc_enable=true.
+rmc_use_cavity_bias: false
+
+# Legacy compatibility flag validated by the fixed MTM protocol; must stay true
+# whenever rmc_enable=true so charge-perturbed alchemical waters are never
+# moved by RelocationMC.
+rmc_exclude_alchemical_water: true
+
+# Optional path prefix for verbose RelocationMC diagnostic logs (suffixed with
+# .pid<PID>.log per process). Default null disables verbose relocation logging.
+rmc_verbose_log: null
+
+
+# =============================================================================
+# Appendix: Fixed Internal / Algorithmic Defaults Remaining in Code
+# =============================================================================
+# The parameters below are intentionally fixed in code to maintain physical
+# consistency and validated ABFE v2 behavior:
+#
+# 1. Built-in Lambda Schedules (felis/protocols/abfe_v2/recipes.py):
+#    - 7-column format per window:
+#      [lambdaA_charge, lambdaB_charge, lambdaC_charge,
+#       lambdaA_vdw, lambdaB_vdw, torsionLambda, restraintLambda]
+#    - Built-in default torsionLambda schedules are rescaled to [1/3, 1.0]
+#      (external wat_lam_json / pro_lam_json files are preserved as-is).
+#    - Neutral ligand water leg (sysA): 24 windows.
+#    - Charged ligand water leg (sysA): 32 windows (with charge-compensating
+#      alchemical waters selected automatically by get_num_alchemwat).
+#    - Neutral ligand protein leg (sysB): 80 windows.
+#    - Charged ligand protein leg (sysB): 96 windows.
+#    - Protein-leg optimizer defaults: DEFAULT_N_RESTRAINT_LAMBDAS = 6,
+#      restraint_lambda_end = 1.0 (required by analytical Boresch correction),
+#      DEFAULT_MIN_ACCEPTANCE_RATIO = 0.2.
+#
+# 2. OpenMM System Topology & Forces (felis/utils/omm/omm_system.py):
+#    - nonbondedMethod = PME, constraints = HBonds, switchDistance = None.
+#    - Center-of-mass motion removal: CMMotionRemover() added when
+#      dynamics_backend="openmm" (NV LangevinMiddle removes COM every step
+#      when dynamics_backend="nvidia").
+#    - PerturbNonbondedForce: LRC controlled by perturb_nonbonded_lrc
+#      (default true, analytic endpoint-tail LRC mixed by lambdaA/B_vdw),
+#      enableEnergyConstantCache(True); non-alchemical and independent
+#      alchemical 1-4 Coulomb (lambdaA/B/C_charge) and TFD-coupled 1-4 LJ
+#      (torsionLambda) interactions handled via dedicated custom forces.
+#    - Bonded proper ligand rotatable torsions (excluding star impropers and
+#      linear_propers) scaled by torsionLambda via CustomTorsionForce.
+#    - HMR water residue-name patch protects HOH, SOL, and CRW rigid waters.
+#
+# 3. Energy Minimization Internals (main_vanilla.py, fire2_minimizer.py):
+#    - EM stages always run at dt = 0.002 ps, hmr = None, npt = 0.
+#    - L-BFGS (1): tolerance = 1.0 kJ/(mol*nm).
+#    - Heating (2): 1000-step L-BFGS followed by 10,000 steps per +10 K ramp
+#      from 10 K up to md_temperature_K.
+#    - Brownian (3): T = 10.0 K, friction = 1000 1/ps, dt = 0.0001 ps,
+#      minimum 100,000 steps.
+#    - FIRE 2.0 (4): dt_start = 0.01 fs, dt_max = 0.5 fs, tolerance = 1e-5,
+#      N_min = 20, f_inc = 1.1, f_dec = 0.5, alpha_start = 0.1, f_alpha = 0.99,
+#      minimum 100,000 steps.
+#
+# 4. Boresch Anchor Selection (felis/protocols/boresch/anchor_constants.py):
+#    - FREQ_THRESHOLD = 0.4 (ProLIF interaction frequency threshold)
+#    - FREQ_THRESHOLD_DIST = 0.15 (distance-based fallback frequency threshold)
+#    - VALID_ANGLE_RANGE = (45.0, 135.0) degrees (avoids gimbal lock)
+#    - SORT_KEY_RESOLUTION_THRESHOLD = 0.02
+#    - EXCLUDED_SMARTS: sulfonyl S/O and carboxylate/carboxyl O atoms
+#    - Ideal-geometry histogram bin count: nbins = 20.
+#
+# 5. Post-Analysis BAR Diagnostics (felis/protocols/abfe_v2/utilities.py):
+#    - Forward, backward, and moving block BAR use num_blocks = 10.
+# =============================================================================

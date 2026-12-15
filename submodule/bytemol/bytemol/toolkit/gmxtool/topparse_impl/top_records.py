@@ -734,13 +734,20 @@ class RecordPair(RecordText):
             v, w = self.V, self.W
         else:
             assert td.nbfunc == NonbondedFunctionEnum.LENNARD_JONES
-            assert td.comb_rule == LJCombinationRuleEnum.SIGMA_EPSILON
-
-            vi, wi = vws[ai0]
-            vj, wj = vws[aj0]
-            v = (vi + vj) / 2
-            w = (wi * wj)**0.5
-            w *= fudge_lj
+            if td.comb_rule == LJCombinationRuleEnum.SIGMA_EPSILON:
+                vi, wi = vws[ai0]
+                vj, wj = vws[aj0]
+                v = (vi + vj) / 2
+                w = (wi * wj)**0.5
+                w *= fudge_lj
+            elif td.comb_rule == LJCombinationRuleEnum.SIGMA_EPSILON_C6_C12_GEO_GEO:
+                vi, wi = vws[ai0]
+                vj, wj = vws[aj0]
+                v = (vi * vj)**0.5
+                w = (wi * wj)**0.5
+                w *= fudge_lj
+            else:
+                raise ValueError(f"Unknown comb-rule {td.comb_rule}")
 
         if hasattr(self, "fudge_qq") and hasattr(self, "qi") and hasattr(self, "qj"):
             fudge_qq, qi, qj = self.fudge_qq, self.qi, self.qj

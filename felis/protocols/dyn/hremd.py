@@ -908,6 +908,8 @@ def run_hremd(
     resume: bool = True,
     enable_profiling: bool = False,
     tmp_directory: str = "/tmp", # Use /tmp as temp directory for OpenMM Cuda kernel compilation.
+    platform_name: str = "CUDA",
+    precision: str = "mixed",
 ) -> None:
     """Run Hamiltonian Replica Exchange Molecular Dynamics (neighbor exchange only)."""
     n_replicas = len(replicas)
@@ -1026,42 +1028,55 @@ def run_hremd(
             parents=True, exist_ok=True
         )
 
-    if not gpu_devices:
-        raise ValueError("No GPU devices provided")
-
-    run_temp_root, rank_temp_directories = _create_cuda_temp_directories(
-        tmp_directory,
-        n_replicas,
-    )
+    run_temp_root = None
+    rank_temp_directories = []
+    if platform_name == "CUDA":
+        if not gpu_devices:
+            raise ValueError("No GPU devices provided")
+        run_temp_root, rank_temp_directories = _create_cuda_temp_directories(
+            tmp_directory,
+            n_replicas,
+        )
     traj_queue = None
     try:
-        n_gpus = len(gpu_devices)
-        n_replicas_per_gpu = (n_replicas + n_gpus - 1) // n_gpus
-        platform = mm.Platform.getPlatformByName("CUDA")
-        for rank, replica in enumerate(replicas):
-            device_id = gpu_devices[rank // n_replicas_per_gpu]
-            platform_properties = {
-                "DeviceIndex": str(device_id),
-                "Precision": "mixed",
-                "TempDirectory": str(rank_temp_directories[rank]),
-            }
-            replica.set_platform(platform, platform_properties)
-            logger.info(
-                "Assigned GPU device %s to replica %s (replica_id %s), "
-                "CUDA TempDirectory=%s",
-                device_id,
-                rank,
-                replica.replica_id,
-                rank_temp_directories[rank],
-            )
+        platform = mm.Platform.getPlatformByName(platform_name)
+        if platform_name == "CUDA":
+            n_gpus = len(gpu_devices)
+            n_replicas_per_gpu = (n_replicas + n_gpus - 1) // n_gpus
+            for rank, replica in enumerate(replicas):
+                device_id = gpu_devices[rank // n_replicas_per_gpu]
+                platform_properties = {
+                    "DeviceIndex": str(device_id),
+                    "Precision": precision,
+                    "TempDirectory": str(rank_temp_directories[rank]),
+                }
+                replica.set_platform(platform, platform_properties)
+                logger.info(
+                    "Assigned GPU device %s to replica %s (replica_id %s), "
+                    "Precision=%s, CUDA TempDirectory=%s",
+                    device_id,
+                    rank,
+                    replica.replica_id,
+                    precision,
+                    rank_temp_directories[rank],
+                )
 
-        if n_replicas % n_gpus != 0:
-            logger.warning(
-                "Number of replicas (%s) is not a multiple of number of GPUs (%s). "
-                "Some GPUs will be assigned more replicas than others.",
-                n_replicas,
-                n_gpus,
-            )
+            if n_replicas % n_gpus != 0:
+                logger.warning(
+                    "Number of replicas (%s) is not a multiple of number of GPUs (%s). "
+                    "Some GPUs will be assigned more replicas than others.",
+                    n_replicas,
+                    n_gpus,
+                )
+        else:
+            for rank, replica in enumerate(replicas):
+                replica.set_platform(platform, {})
+                logger.info(
+                    "Assigned platform %s to replica %s (replica_id %s)",
+                    platform_name,
+                    rank,
+                    replica.replica_id,
+                )
 
         # OpenMM Platform objects are inherited rather than serialized. Every
         # synchronization object and child process must therefore come from the
@@ -1140,4 +1155,5 @@ def run_hremd(
                 traj_queue.close()
                 traj_queue.join_thread()
         finally:
-            shutil.rmtree(run_temp_root, ignore_errors=True)
+            if run_temp_root is not None:
+                shutil.rmtree(run_temp_root, ignore_errors=True)

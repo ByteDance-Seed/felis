@@ -14,6 +14,7 @@ from felis.configs import GlobalKeys
 from felis.configs import IntegratorNameOption
 from felis.configs import MinimizeRelaxOption
 from felis.external.mda_tools import get_trj_nsnapshots
+from felis.protocols.dyn.vanilla_identity import check_vanilla_identity
 from felis.utils.omm.omm_reporter import MinimizerReporter
 from felis.utils.omm.omm_system import get_simulation
 from felis.utils.omm.omm_system import write_pdb
@@ -54,8 +55,8 @@ def mainfunc(gk: GlobalKeys):
         new_kelvin = 0.0
         while new_kelvin < targetT:
             new_kelvin += 10.0
-            osim.integrator.setTemperature(new_kelvin)
-            osim.context.setVelocitiesToTemperature(new_kelvin)
+            osim.integrator.setTemperature(new_kelvin * unit.kelvin)
+            osim.context.setVelocitiesToTemperature(new_kelvin * unit.kelvin)
             osim.step(n_em_steps)
             logger.info(f"Equilibrated {n_em_steps} steps at {new_kelvin} Kelvin")
     elif MinimizeRelaxOption(gk.integrator.minimize) == MinimizeRelaxOption.brownian:
@@ -117,6 +118,7 @@ def mainfunc(gk: GlobalKeys):
         write_pdb(osim.topology, newpos, newpbc, newpdb)
         return
 
+    check_vanilla_identity(gk, osim, dir_trj, filename_stem)
     logger.info(f"Plan to sample {ndump} iterations")
     append_dcd: bool = False
     if Path(newdcd).exists() and Path(newchk).exists():

@@ -6,10 +6,12 @@
 #include "RelocationMCOrientations.h"
 #include "internal/RelocationMCVelocity.h"
 #include "openmm/KernelFactory.h"
+#include "openmm/CustomExternalForce.h"
 #include "openmm/VerletIntegrator.h"
 #include "openmm/reference/ReferencePlatform.h"
 #include <openmm/OpenMMException.h>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -42,10 +44,26 @@ public:
     NoEligibleRelocationKernel(std::string name, const Platform& platform) :
             CalcRelocationMCKernel(name, platform) {
     }
-    void initialize(const System&, const RelocationMC&, ContextImpl&) override {
+    inline static ExchangeResult lastInnerTiming;
+    bool shadow = false;
+    void initialize(const System&, const RelocationMC& owner, ContextImpl&) override {
+        shadow = owner.getUseOMMShadowContext();
     }
     ExchangeResult attemptExchange(ContextImpl&, std::stringstream&) override {
-        return ExchangeResult();
+        ExchangeResult result;
+        if (shadow) {
+            // CPU-only stand-in for the inner timing envelope, not CuPO/OMM
+            // physics. Verify outer dispatch preserves these measured fields.
+            const auto start = std::chrono::steady_clock::now();
+            const auto prepared = std::chrono::steady_clock::now();
+            const auto end = std::chrono::steady_clock::now();
+            result.usedOMMShadowContext = true;
+            result.energyPreparationSeconds = std::chrono::duration<double>(prepared-start).count();
+            result.kernelWallSeconds = std::chrono::duration<double>(end-prepared).count();
+            result.shadowInnerWallSeconds = std::chrono::duration<double>(end-start).count();
+            lastInnerTiming = result;
+        }
+        return result;
     }
     void copyParametersToContext(ContextImpl&, const RelocationMC&) override {
     }
@@ -170,7 +188,29 @@ static void testMtmInitialBoxPoolEstimate() {
     }
 }
 
-static void testNoEligibleMoleculeBookkeeping() {
+static void requireValidTiming(const ExchangeResult& result) {
+    for (double value : {result.totalWallSeconds, result.parentSyncSeconds,
+            result.stateDownloadSeconds, result.stateUploadSeconds,
+            result.energyPreparationSeconds, result.kernelWallSeconds,
+            result.shadowInnerWallSeconds, result.parentCommitSeconds})
+        require(std::isfinite(value) && value >= 0.0, "Timing must be finite nonnegative seconds.");
+    const double exclusive = result.parentSyncSeconds+result.stateDownloadSeconds+
+            result.stateUploadSeconds+result.energyPreparationSeconds+
+            result.kernelWallSeconds+result.parentCommitSeconds;
+    require(exclusive <= result.totalWallSeconds+1e-12, "Exclusive stages exceed total wall envelope.");
+    if (result.usedOMMShadowContext) {
+        require(result.energyPreparationSeconds+result.kernelWallSeconds <=
+                result.shadowInnerWallSeconds+1e-12, "Inner prep/kernel exceed shadow envelope.");
+        require(result.shadowInnerWallSeconds <= result.totalWallSeconds+1e-12,
+                "Shadow inner envelope exceeds outer total.");
+    }
+    else
+        require(result.parentSyncSeconds == 0.0 && result.stateDownloadSeconds == 0.0 &&
+                result.stateUploadSeconds == 0.0 && result.parentCommitSeconds == 0.0 &&
+                result.shadowInnerWallSeconds == 0.0, "Direct OMM reported shadow timing stages.");
+}
+
+static void testNoEligibleMoleculeBookkeeping(bool shadow) {
     ReferencePlatform platform;
     platform.registerKernelFactory(CalcRelocationMCKernel::Name(),
             new NoEligibleRelocationKernelFactory());
@@ -181,14 +221,20 @@ static void testNoEligibleMoleculeBookkeeping() {
             Vec3(0.0, 0.0, 3.0));
     const std::string logPath = createTemporaryLogPath();
     RelocationMC* relocation = new RelocationMC(300.0, 0.5, 0, 4);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
     relocation->setLigandAtoms({0});
     relocation->setLabileMolSiteParameters({{0.0, 0.3, 0.0}});
     relocation->setLabileMolReferencePositions({Vec3(0.0, 0.0, 0.0)});
     relocation->addLabileMol({1}, 1);
     relocation->setVerbose(true);
     relocation->setLogFileName(logPath);
+    relocation->setUseOMMShadowContext(shadow);
     system.addForce(relocation);
+    if (shadow) {
+        auto* parameterForce = new CustomExternalForce("0*replica_id");
+        parameterForce->addGlobalParameter("replica_id", 17.0);
+        parameterForce->addParticle(0, {});
+        system.addForce(parameterForce);
+    }
 
     VerletIntegrator integrator(0.001);
     Context context(system, integrator, platform);
@@ -196,8 +242,23 @@ static void testNoEligibleMoleculeBookkeeping() {
     const std::vector<Vec3> velocities = {Vec3(0.1, 0.2, 0.3), Vec3(-0.4, 0.5, -0.6)};
     context.setPositions(positions);
     context.setVelocities(velocities);
+    context.setStepCount(42);
+    context.setTime(0.125);
+    const auto externalStart = std::chrono::steady_clock::now();
     const ExchangeResult first = relocation->attemptExchange(context);
+    const double externalSeconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now()-externalStart).count();
+    requireValidTiming(first);
+    require(first.totalWallSeconds <= externalSeconds+1e-12, "Total includes work outside the attempt.");
+    if (shadow) {
+        const auto& inner = NoEligibleRelocationKernel::lastInnerTiming;
+        require(first.energyPreparationSeconds == inner.energyPreparationSeconds &&
+                first.kernelWallSeconds == inner.kernelWallSeconds &&
+                first.shadowInnerWallSeconds == inner.shadowInnerWallSeconds,
+                "Outer dispatch overwrote inner timing diagnostics.");
+    }
     const ExchangeResult second = relocation->attemptExchange(context);
+    requireValidTiming(second);
     require(!first.attempted && !first.accepted && !second.attempted && !second.accepted,
             "A no-eligible kernel invocation was incorrectly reported as an attempted proposal.");
     require(first.protocolVersion == static_cast<int>(RelocationMC::Legacy) &&
@@ -216,6 +277,24 @@ static void testNoEligibleMoleculeBookkeeping() {
     require(countOccurrences(log, "-----1------\n") == 1 &&
             countOccurrences(log, "-----2------\n") == 1,
             "Log invocation numbering did not advance independently of actual proposals.");
+    if (shadow) {
+        const size_t firstHeader = log.find("-----1------\n");
+        const size_t firstBanner = log.find("acceptanceBackend=OMM ");
+        require(firstHeader != std::string::npos && firstBanner != std::string::npos && firstBanner > firstHeader,
+                "Shadow backend banner must appear inside its attempt delimiter block.");
+    }
+    require(countOccurrences(log, "timingSeconds totalWallSeconds=") == 2,
+            "Expected one timing record per outer attempt, including no-eligible returns.");
+    for (const std::string& key : {"parentSyncSeconds=", "stateDownloadSeconds=", "stateUploadSeconds=",
+            "energyPreparationSeconds=", "kernelWallSeconds=", "shadowInnerWallSeconds=", "parentCommitSeconds=",
+            "contextStep=42", "contextTimePs=0.125", "timingSemantics=inclusive-nested logfileWriteExcluded=1"})
+        require(countOccurrences(log, key) == 2, "Timing log omitted a stage or context attribution field.");
+    require(countOccurrences(log, shadow ? "contextReplicaId=17" : "contextReplicaId=-1") == 2,
+            "Timing log has wrong replica-state attribution.");
+    relocation->setVerbose(false);
+    const ExchangeResult nonverbose = relocation->attemptExchange(context);
+    requireValidTiming(nonverbose);
+    require(readTextFile(logPath) == log, "Nonverbose attempt wrote a timing log record.");
     relocation->setUseCavityBias(false);
     relocation->setProtocolVersion(RelocationMC::MTM);
     requireThrows([&]() { relocation->updateParametersInContext(context); },
@@ -237,19 +316,23 @@ static void testProtocolConfiguration() {
             "Nonfinite labile site parameters should be rejected.");
     requireThrows([&]() { relocation.setLabileMolReferencePositions({Vec3(0.0, inf, 0.0)}); },
             "Nonfinite labile reference positions should be rejected.");
-    require(relocation.getProtocolVersion() == RelocationMC::MTM,
-            "RelocationMC did not default to the MTM protocol.");
-    require(relocation.getOrientationsEnabled() && !relocation.getUseCavityBias() &&
-                    !relocation.getUseLegacyAsymmetricEnergies(),
-            "RelocationMC MTM defaults are inconsistent.");
+    require(relocation.getProtocolVersion() == RelocationMC::Legacy,
+            "RelocationMC did not default to the legacy protocol.");
     requireThrows([&]() { relocation.setProtocolVersion(
             static_cast<RelocationMC::ProtocolVersion>(0)); },
             "Protocol version 0 should be rejected.");
     requireThrows([&]() { relocation.setProtocolVersion(
             static_cast<RelocationMC::ProtocolVersion>(3)); },
             "An unknown protocol version should be rejected.");
-    require(relocation.getProtocolVersion() == RelocationMC::MTM,
+    require(relocation.getProtocolVersion() == RelocationMC::Legacy,
             "A rejected protocol update changed the configured protocol.");
+
+    requireThrows([&]() { relocation.setProtocolVersion(RelocationMC::MTM); },
+            "MTM should reject the legacy cavity-volume bias setting.");
+    relocation.setUseCavityBias(false);
+    relocation.setProtocolVersion(RelocationMC::MTM);
+    require(relocation.getProtocolVersion() == RelocationMC::MTM,
+            "MTM protocol selection was not retained.");
     requireThrows([&]() { relocation.setOrientationsEnabled(false); },
             "MTM should reject disabling Haar orientations.");
     requireThrows([&]() { relocation.setUseCavityBias(true); },
@@ -270,6 +353,11 @@ static void testProtocolConfiguration() {
             "Legacy protocol compatibility settings were not retained.");
 
     ExchangeResult result;
+    for (double value : {result.totalWallSeconds, result.parentSyncSeconds,
+            result.stateDownloadSeconds, result.stateUploadSeconds,
+            result.energyPreparationSeconds, result.kernelWallSeconds,
+            result.shadowInnerWallSeconds, result.parentCommitSeconds})
+        require(value == 0.0, "Timing diagnostics must default to zero.");
     require(result.protocolVersion == 0 && result.candidateSelectionProbability == 0.0 &&
                     result.acceptanceProbability == 0.0 && result.deletedSourceScore == 0.0 &&
                     result.candidateSourceScore == 0.0 && result.sourceLogSum == 0.0 &&
@@ -399,7 +487,8 @@ static void testVelocityRotationUtilities() {
 int main() {
     try {
         testMtmInitialBoxPoolEstimate();
-        testNoEligibleMoleculeBookkeeping();
+        testNoEligibleMoleculeBookkeeping(false);
+        testNoEligibleMoleculeBookkeeping(true);
         testProtocolConfiguration();
         testVelocityRotationUtilities();
         RelocationMC relocation(300.0, 0.5, 25, 32);

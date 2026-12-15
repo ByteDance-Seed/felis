@@ -3,38 +3,44 @@
 
 class Integrator:
 
-    def __init__(self):
-        return None
+    def __init__(self, stepSize=None):
+        self.stepSize = stepSize
+        self.constraintTolerance = 1e-5
 
     def setConstraintTolerance(self, tol):
-        return None
+        self.constraintTolerance = tol
+
+    def setStepSize(self, stepSize):
+        self.stepSize = stepSize
 
 
 class LangevinMiddleIntegrator(Integrator):
 
-    def __init__(self, *args):
-        super().__init__()
-        return
+    def __init__(self, temperature, frictionCoeff, stepSize):
+        super().__init__(stepSize)
+        self.temperature = temperature
+        self.friction = frictionCoeff
+        self.randomSeed = 0
 
     def setRandomNumberSeed(self, seed):
-        return
+        self.randomSeed = seed
 
     def setTemperature(self, temp):
-        return
+        self.temperature = temp
 
 
 class BrownianIntegrator(Integrator):
 
-    def __init__(self, *args):
-        super().__init__()
-        return
+    def __init__(self, temperature, frictionCoeff, stepSize):
+        super().__init__(stepSize)
+        self.temperature = temperature
+        self.friction = frictionCoeff
 
 
 class CustomIntegrator(Integrator):
 
-    def __init__(self, *args):
-        super().__init__()
-        return
+    def __init__(self, stepSize):
+        super().__init__(stepSize)
 
     def addGlobalVariable(self, name, initialValue):
         return

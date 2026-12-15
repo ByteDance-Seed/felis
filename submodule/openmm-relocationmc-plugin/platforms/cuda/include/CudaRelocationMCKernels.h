@@ -13,11 +13,14 @@
 #include <cuda.h>
 #include <cstdint>
 #include <random>
+#include <memory>
 #include <sstream>
 #include <vector>
 
 namespace OpenMM {
 namespace RelocationMCPlugin {
+
+class OMMShadowContext;
 
 /** CUDA implementation of the cavity-biased delete/reinsert protocol.
  *
@@ -77,6 +80,7 @@ private:
     static thread_local bool captureMtmDiagnosticsForTesting;
     static thread_local std::vector<float> lastMtmProposedScoresForTesting;
 
+    std::unique_ptr<OMMShadowContext> shadow;
     CudaContext& cu;
     PerturbNonbondedPlugin::PerturbNonbondedForceImpl* nonbonded;
 

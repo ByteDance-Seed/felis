@@ -25,14 +25,19 @@ if load_cuda_plugin:
 force = RelocationMC(300.0, 0.5, 0, 1)
 if force.getTemperature() != 300.0 or force.getSphereRadius() != 0.5:
     raise RuntimeError("RelocationMC Python wrapper returned unexpected parameters")
-if force.getProtocolVersion() != RelocationMC.MTM:
-    raise RuntimeError("RelocationMC Python wrapper did not default to MTM")
-if force.getUseCavityBias():
-    raise RuntimeError("RelocationMC MTM default unexpectedly enabled cavity bias")
+if force.getProtocolVersion() != RelocationMC.Legacy:
+    raise RuntimeError("RelocationMC Python wrapper did not default to Legacy")
+if force.getUseOMMShadowContext():
+    raise RuntimeError("RelocationMC unexpectedly enabled OMM shadow context by default")
+force.setUseCavityBias(False)
+force.setProtocolVersion(RelocationMC.MTM)
 if force.getProtocolVersion() != RelocationMC.MTM:
     raise RuntimeError("RelocationMC Python wrapper did not retain MTM")
+force.setUseOMMShadowContext(True)
+if not force.getUseOMMShadowContext():
+    raise RuntimeError("RelocationMC Python wrapper did not retain useOMMShadowContext")
 result = ExchangeResult()
-if result.protocolVersion != 0 or result.acceptanceProbability != 0.0:
-    raise RuntimeError("ExchangeResult MTM diagnostics did not default to zero")
+if result.protocolVersion != 0 or result.acceptanceProbability != 0.0 or result.totalWallSeconds != 0.0:
+    raise RuntimeError("ExchangeResult diagnostics did not default to zero")
 
 print("RelocationMCPlugin installation test passed.")

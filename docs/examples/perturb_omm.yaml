@@ -1,0 +1,14 @@
+# Merge into an existing Perturb/HREMD input configuration.
+# This is the alchemical Perturb implementation, not stock NonbondedForce.
+openmm:
+  nonbonded_backend: openmm
+  perturb_nonbonded_backend: omm
+  perturb_nonbonded_lrc: true
+  dynamics_backend: openmm
+  platform: CUDA
+  precision: mixed
+relocation_mc:
+  enable: true
+  use_omm_shadow_context: false
+  exchange_frequency: 1000
+  num_candidate_sites: 16384

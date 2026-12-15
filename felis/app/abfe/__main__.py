@@ -18,9 +18,7 @@ def _parse_bool(value: str) -> bool:
         return True
     if normalized in ("false", "0", "no", "off"):
         return False
-    raise argparse.ArgumentTypeError(
-        f"expected a boolean value (true/false, 1/0, yes/no, on/off), got {value!r}"
-    )
+    raise argparse.ArgumentTypeError(f"invalid boolean value: {value}")
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: CC-BY-NC-4.0
 
 import contextlib
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -46,7 +48,15 @@ def test_vanilla_simulation_artifacts(tmp_path: Path, crd, npt):
                             f"{stem}.dcd",
                             f"{stem}.pdb",
                             f"{stem}.chk",
+                            f"{stem}.backend.json",
                         })
+        identity = json.loads((trj_dir / f"{stem}.backend.json").read_text())
+        assert identity["schema"] == 1
+        assert identity["nonbonded_backend"] == "openmm"
+        assert identity["dynamics_backend"] == "openmm"
+        assert identity["report_interval"] == 125000
+        for key in ("system_sha256", "integrator_sha256"):
+            assert re.fullmatch(r"[0-9a-f]{64}", identity[key])
 
 
 @pytest.mark.parametrize("crd", ["gro", "pdb"])

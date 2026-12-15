@@ -754,18 +754,25 @@ KERNEL void assembleExactPmeEnergies(
     if (GLOBAL_ID != 0)
         return;
     float deletedDirect = 0.0f;
+    float deletedFullMeshCross = 0.0f;
+    float deletedMeshSelf = 0.0f;
     float deletedEnvironmentMesh = 0.0f;
     for (int site = 0; site < numAtomsPerMolecule; site++) {
         deletedDirect += deletedFullDirect[site];
-        deletedEnvironmentMesh += SQRT_ONE_4PI_EPS0*deletedParameters[site].x*
-                (deletedFullPotentials[site]-deletedSelfPotentials[site]);
+        const float scaledCharge = SQRT_ONE_4PI_EPS0*deletedParameters[site].x;
+        deletedFullMeshCross += scaledCharge*deletedFullPotentials[site];
+        deletedMeshSelf += scaledCharge*deletedSelfPotentials[site];
+        // Preserve the site-wise subtraction used for the acceptance energy.
+        deletedEnvironmentMesh += scaledCharge*(deletedFullPotentials[site]-deletedSelfPotentials[site]);
     }
     const float deletedEnergy = deletedDirect+deletedEnvironmentMesh;
     const float removalMesh = selectedRemovalComponents[0].y;
-    const bool validDeletedEnergy = isfinite(deletedDirect) && isfinite(deletedEnvironmentMesh) &&
+    const bool validDeletedEnergy = isfinite(deletedDirect) && isfinite(deletedFullMeshCross) &&
+            isfinite(deletedMeshSelf) && isfinite(deletedEnvironmentMesh) &&
             isfinite(removalMesh) && isfinite(deletedEnergy);
     selectedDeletedData[0].y = validDeletedEnergy ? deletedEnergy : nanf("");
-    deletedComponents[0] = make_float4(deletedDirect, deletedEnvironmentMesh, removalMesh, 0.0f);
+    // Match the host ExchangeResult layout: direct, full cross, self, removal.
+    deletedComponents[0] = make_float4(deletedDirect, deletedFullMeshCross, deletedMeshSelf, removalMesh);
     for (int candidate = 0; candidate < numCandidates; candidate++) {
         float fullDirect = 0.0f;
         float deletedDirect = 0.0f;

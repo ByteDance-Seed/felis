@@ -22,6 +22,7 @@
 #include "openmm/internal/ContextImpl.h"
 #include "internal/RelocationMCVelocity.h"
 #include "openmm/VerletIntegrator.h"
+#include "openmm/serialization/XmlSerializer.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -1046,6 +1047,9 @@ void testGpuNonfiniteProposalsFailClosed() {
             "Exact PME assembly did not preserve nonfinite raw components for diagnosis.");
     require(std::fabs(selectedHost[0].y-6.0f) < 1e-6f,
             "Finite exact deleted energy changed while adding nonfinite candidate defenses.");
+    require(deletedComponentsHost[0].x == 3.0f && deletedComponentsHost[0].y == 4.0f &&
+            deletedComponentsHost[0].z == 1.0f && deletedComponentsHost[0].w == 2.0f,
+            "Exact PME deleted components do not match direct/full-cross/self/removal host diagnostics.");
 
     void* mtmAssemblyArgs[] = {const_cast<int*>(&n), &atomsPerMolecule,
             &candidateParameters.getDevicePointer(), &candidateFullDirect.getDevicePointer(),
@@ -1060,12 +1064,32 @@ void testGpuNonfiniteProposalsFailClosed() {
             std::isinf(assembledHost[2]) && assembledHost[2] > 0.0f && std::isnan(assembledHost[3]),
             "MTM energy assembly did not preserve the expected nonfinite zero-weight sentinels.");
 
-    deletedFullDirect.upload(vector<float>{nan});
+    for (int component = 0; component < 4; component++) {
+        deletedFullDirect.upload(vector<float>{component == 0 ? nan : 3.0f});
+        deletedFullPotentials.upload(vector<float>{component == 1 ? nan : 4.0f});
+        deletedSelfPotentials.upload(vector<float>{component == 2 ? nan : 1.0f});
+        removalComponents.upload(vector<mm_float4>{mm_float4(0.0f, component == 3 ? nan : 2.0f, 0.0f, 0.0f)});
+        runExactAssembly();
+        selected.download(selectedHost);
+        deletedComponents.download(deletedComponentsHost);
+        const mm_float4 values = deletedComponentsHost[0];
+        const float rawComponents[] = {values.x, values.y, values.z, values.w};
+        require(std::isnan(selectedHost[0].y) && std::isnan(rawComponents[component]),
+                "A nonfinite deleted-energy component did not retain its diagnostic slot and reject safely.");
+    }
+    // Full/self diagnostics can overflow even when their site-wise difference
+    // remains finite.  They must still be checked before accepting a move.
+    deletedParameters.upload(vector<mm_float4>{mm_float4(2.0f, 0.0f, 0.0f, 0.0f)});
+    deletedFullDirect.upload(vector<float>{3.0f});
+    deletedFullPotentials.upload(vector<float>{std::numeric_limits<float>::max()});
+    deletedSelfPotentials.upload(vector<float>{std::numeric_limits<float>::max()});
+    removalComponents.upload(vector<mm_float4>{mm_float4(0.0f, 2.0f, 0.0f, 0.0f)});
     runExactAssembly();
     selected.download(selectedHost);
     deletedComponents.download(deletedComponentsHost);
-    require(std::isnan(selectedHost[0].y) && std::isnan(deletedComponentsHost[0].x),
-            "A nonfinite exact deleted-energy component did not produce a fail-closed sentinel.");
+    require(std::isnan(selectedHost[0].y) && std::isinf(deletedComponentsHost[0].y) &&
+            std::isinf(deletedComponentsHost[0].z),
+            "Overflowed full/self mesh diagnostics were hidden by their finite difference.");
 
     require(CudaCalcRelocationMCKernel::isCandidateDecisionValidForTesting(1.0f, -2.0f, 0.5f, 1.0f, n),
             "Host candidate-decision guard rejected a valid accepted decision.");
@@ -1112,7 +1136,6 @@ static std::unique_ptr<System> createRefreshTestSystem(RelocationMC*& relocation
     system->addForce(nonbonded);
 
     relocation = new RelocationMC(1.0e9, 0.75, exchangeFrequency, 32);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
     relocation->setRandomSeed(20260831);
     relocation->setUseCavityBias(false);
     relocation->setLigandAtoms({0});
@@ -1205,7 +1228,6 @@ void testMinimalCudaProtocol() {
     system.addForce(nonbonded);
 
     RelocationMC* relocation = new RelocationMC(300.0, 0.75, 0, 32);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
     relocation->setRandomSeed(20260829);
     relocation->setLigandAtoms({0});
     relocation->setLabileMolSiteParameters({{0.2, 0.3, 0.0}, {-0.2, 0.3, 0.0}});
@@ -1595,8 +1617,14 @@ void testMtmFullAttemptAndStateSafety() {
                 "MTM energy residual must equal the isolated reciprocal delta.");
         requireClose(result.energyDelta, correctedDelta, 3e-6,
                 "MTM energyDelta does not include the isolated reciprocal residual.");
-        require(std::fabs(correctedError) <= deltaTolerance,
-                "MTM residual-corrected energy delta exceeds its precision-specific Context tolerance.");
+        std::ostringstream deltaFailure;
+        deltaFailure << std::setprecision(17)
+                     << "MTM residual-corrected energy delta exceeds its precision-specific Context tolerance."
+                     << " seed=" << seedValue << " contextDelta=" << fullDelta
+                     << " environmentDelta=" << environmentDelta
+                     << " isolatedReciprocalDelta=" << result.isolatedReciprocalDelta
+                     << " correctedError=" << correctedError << " tolerance=" << deltaTolerance;
+        require(std::fabs(correctedError) <= deltaTolerance, deltaFailure.str());
         require(std::fabs(environmentOnlyError) > deltaTolerance &&
                 std::fabs(environmentOnlyError) > 5.0*std::fabs(correctedError),
                 "Environment-only delta is not significantly worse than the isolated-reciprocal-corrected delta.");
@@ -1745,6 +1773,131 @@ void testMtmFullAttemptAndStateSafety() {
     }
 }
 
+void testCupoBackendRejected() {
+    // Both RMC protocols must refuse CuPO without the explicit shadow opt-in.
+    for (bool mtm : {false, true}) {
+        RelocationMC* relocation;
+        std::unique_ptr<System> system = createRefreshTestSystem(relocation, false, "");
+        auto& nonbonded = dynamic_cast<PerturbNonbondedForce&>(system->getForce(0));
+        nonbonded.setBackend(PerturbNonbondedForce::CuPO);
+        nonbonded.setExceptionsUsePeriodicBoundaryConditions(true);
+        relocation->setUseCavityBias(!mtm);
+        relocation->setOrientationsEnabled(mtm);
+        relocation->setUseLegacyAsymmetricEnergies(false);
+        relocation->setProtocolVersion(mtm ? RelocationMC::MTM : RelocationMC::Legacy);
+        VerletIntegrator integrator(0.001);
+        try {
+            // CuPO itself intentionally excludes double precision.
+            Context context(*system, integrator, platform, {{"Precision", "mixed"}});
+        }
+        catch (const std::exception& error) {
+            require(std::string(error.what()).find("OMM backend") != std::string::npos,
+                    "CuPO RMC rejection returned the wrong explanation: "+std::string(error.what()));
+            continue;
+        }
+        throw std::runtime_error("RelocationMC accepted the unsupported CuPO backend.");
+    }
+}
+
+
+void testCupoOMMShadow() {
+    RelocationMC* rmc;
+    auto system = createRefreshTestSystem(rmc, false, "");
+    auto& nonbonded = dynamic_cast<PerturbNonbondedForce&>(system->getForce(0));
+    nonbonded.setBackend(PerturbNonbondedForce::CuPO);
+    nonbonded.setExceptionsUsePeriodicBoundaryConditions(true);
+    rmc->setOrientationsEnabled(true);
+    rmc->setUseCavityBias(false);
+    rmc->setProtocolVersion(RelocationMC::MTM);
+    rmc->setNumCandidateSitesPerExchange(256);
+    rmc->setUseOMMShadowContext(true);
+    // An independently constructed OMM Context is the decision oracle. Its RNG
+    // must advance identically across attempts, proving the shadow persists.
+    std::unique_ptr<System> oracleSystem(XmlSerializer::clone<System>(*system));
+    auto& oracleNB = dynamic_cast<PerturbNonbondedForce&>(oracleSystem->getForce(0));
+    auto& oracleRmc = dynamic_cast<RelocationMC&>(oracleSystem->getForce(1));
+    oracleNB.setBackend(PerturbNonbondedForce::OMM);
+    oracleRmc.setUseOMMShadowContext(false);
+    VerletIntegrator mainIntegrator(0.0001), oracleIntegrator(0.0001);
+    const std::map<std::string, std::string> properties = {{"Precision", "mixed"},
+        {"UseCpuPme", "false"}, {"DeterministicForces", "true"}};
+    Context main(*system, mainIntegrator, platform, properties);
+    Context oracle(*oracleSystem, oracleIntegrator, platform, properties);
+    const vector<Vec3> positions = {Vec3(2,2,2), Vec3(2.3,2.2,2), Vec3(.4,.5,.3), Vec3(3,3.3,3.1)};
+    const vector<Vec3> velocities = {Vec3(.01,.02,.03), Vec3(.03,.02,.01), Vec3(-.01,.03,.02), Vec3(.02,-.01,.03)};
+    main.setPositions(positions);
+    main.setVelocities(velocities);
+    int accepted = 0, rejected = 0;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        // Reset geometry only, never RNG; synchronize changing lambda and NPT box.
+        main.setPositions(positions);
+        main.setVelocities(velocities);
+        const double box = attempt < 10 ? 4.0 : 4.2;
+        main.setPeriodicBoxVectors(Vec3(box,0,0), Vec3(0,box,0), Vec3(0,0,box));
+        main.setParameter("lambdaA_charge", attempt < 16 ? 1.0 : 0.25);
+        main.setParameter("lambdaB_charge", attempt < 16 ? 0.0 : 0.75);
+        main.setTime(attempt*0.1);
+        main.setStepCount(100+attempt);
+        if (attempt == 20) {
+            rmc->setTemperature(500.0);
+            rmc->updateParametersInContext(main);
+            oracleRmc.setTemperature(500.0);
+            oracleRmc.updateParametersInContext(oracle);
+        }
+        const State before = main.getState(State::Positions | State::Velocities);
+        oracle.setPositions(before.getPositions());
+        oracle.setVelocities(before.getVelocities());
+        oracle.setPeriodicBoxVectors(Vec3(box,0,0), Vec3(0,box,0), Vec3(0,0,box));
+        for (const auto& parameter : main.getParameters())
+            oracle.setParameter(parameter.first, parameter.second);
+        if (attempt == 31)
+            CudaCalcRelocationMCKernel::setCandidateEnergyFaultForTesting(
+                    CudaCalcRelocationMCKernel::CandidateEnergyFault::AllNaN);
+        const ExchangeResult actual = rmc->attemptExchange(main);
+        const ExchangeResult expected = oracleRmc.attemptExchange(oracle);
+        CudaCalcRelocationMCKernel::setCandidateEnergyFaultForTesting(
+                CudaCalcRelocationMCKernel::CandidateEnergyFault::None);
+        require(actual.usedOMMShadowContext, "Shadow attempt missing backend diagnostic.");
+        require(actual.accepted == expected.accepted, "Shadow acceptance differs from OMM oracle.");
+        requireClose(actual.acceptanceProbability, expected.acceptanceProbability, 1e-5,
+                "Shadow probability differs from OMM oracle.");
+        requireClose(main.getTime(), attempt*.1, 1e-12, "RMC advanced main time.");
+        require(main.getStepCount() == 100+attempt, "RMC advanced main step count.");
+        const State after = main.getState(State::Positions | State::Velocities);
+        const State target = oracle.getState(State::Positions | State::Velocities);
+        if (actual.accepted) {
+            accepted++;
+            const std::set<int> moved(actual.movedAtomIndices.begin(), actual.movedAtomIndices.end());
+            for (int atom=0; atom<4; ++atom) {
+                requireVecClose(after.getPositions()[atom], moved.count(atom) ? target.getPositions()[atom] : before.getPositions()[atom], 1e-7, "Shadow commit changed wrong coordinates.");
+                requireVecClose(after.getVelocities()[atom], moved.count(atom) ? target.getVelocities()[atom] : before.getVelocities()[atom], 1e-7, "Shadow commit changed wrong velocities.");
+            }
+        }
+        else {
+            rejected++;
+            for (int atom=0; atom<4; ++atom) {
+                requireVecClose(after.getPositions()[atom], before.getPositions()[atom], 0, "Rejected shadow moved a parent atom.");
+                requireVecClose(after.getVelocities()[atom], before.getVelocities()[atom], 0, "Rejected shadow changed parent velocities.");
+            }
+        }
+        require(std::isfinite(main.getState(State::Energy).getPotentialEnergy()), "CuPO invalid after shadow move.");
+    }
+    require(accepted > 0 && rejected > 0, "Shadow oracle test must cover accept and reject.");
+    rmc->setUseOMMShadowContext(false);
+    requireThrowsContaining([&]() {rmc->updateParametersInContext(main);}, "reinitialization", "Changing shadow mode must fail.");
+    rmc->setUseOMMShadowContext(true);
+    rmc->setExchangeFrequency(1);
+    rmc->updateParametersInContext(main);
+    main.setPositions(positions);
+    mainIntegrator.step(3); // automatic RMC and next-force invalidation
+    require(std::isfinite(main.getState(State::Energy).getPotentialEnergy()), "MD failed after automatic shadow RMC.");
+    nonbonded.setParticleParameters(0, .7, .3, 0, -.6, .3, 0, false, false);
+    nonbonded.updateParametersInContext(main);
+    requireThrowsContaining([&]() {rmc->attemptExchange(main);}, "reinitialize", "Stale physical shadow parameters were not rejected.");
+    std::cout << "PASS: CuPO OMM shadow: " << accepted << " accepts, " << rejected
+              << " rejects; persistent RNG, box/lambda/temperature sync, automatic MD, parameter guards" << std::endl;
+}
+
 void testMtmUnsupportedConfigurationsRejected() {
     platform.setPropertyDefaultValue("UseCpuPme", "false");
     enum InvalidCase { Dummy, Rest2, ParameterMismatch, ParticleOffset, NoDirectSpace,
@@ -1846,7 +1999,6 @@ void testInnerCandidateRigidGeometryAcrossBoundary() {
     // radius therefore catches accidental double-address/float-kernel ABI use.
     const double sphereRadius = 0.01;
     RelocationMC* relocation = new RelocationMC(300.0, sphereRadius, 0, 8);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
     relocation->setRandomSeed(20260830);
     relocation->setUseCavityBias(false);
     relocation->setLigandAtoms({0});
@@ -2098,7 +2250,6 @@ void testUnsupportedLabileExceptionsRejected() {
             nonbonded->addException(1, 3, 0.0, 0.3, 0.0);
         system->addForce(nonbonded);
         RelocationMC* relocation = new RelocationMC(300.0, 0.75, 0, 4);
-        relocation->setProtocolVersion(RelocationMC::Legacy);
         relocation->setLigandAtoms({0});
         relocation->setLabileMolSiteParameters({{0.2, 0.3, 0.0}, {-0.2, 0.3, 0.0}});
         relocation->setLabileMolReferencePositions({Vec3(0, 0, 0), Vec3(0.1, 0, 0)});
@@ -2131,8 +2282,6 @@ void testRejectedMovePreservesCoordinates() {
     system.setDefaultPeriodicBoxVectors(Vec3(4, 0, 0), Vec3(0, 4, 0), Vec3(0, 0, 4));
     system.addForce(createNonbonded({0.0, 1e-6}));
     RelocationMC* relocation = new RelocationMC(300.0, 1e-5, 0, 1);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
-    relocation->setUseCavityBias(true);
     relocation->setRandomSeed(17);
     relocation->setVerbose(true);
     relocation->setLogFileName(logPath);
@@ -2262,7 +2411,6 @@ void testAutomaticFrequencyAndInvalidation() {
     system.setDefaultPeriodicBoxVectors(Vec3(4, 0, 0), Vec3(0, 4, 0), Vec3(0, 0, 4));
     system.addForce(createNonbonded({0.0, 1e-6, -1e-6}));
     RelocationMC* relocation = new RelocationMC(300.0, 0.75, 2, 128);
-    relocation->setProtocolVersion(RelocationMC::Legacy);
     relocation->setRandomSeed(20260829);
     relocation->setUseCavityBias(false);
     relocation->setVerbose(true);
@@ -2338,7 +2486,6 @@ void benchmarkRelocationAttemptScaling() {
             charges[atom] = atom%2 == 0 ? 1e-6 : -1e-6;
         system.addForce(createNonbonded(charges));
         RelocationMC* relocation = new RelocationMC(300.0, 1.0, 0, candidateSites);
-        relocation->setProtocolVersion(RelocationMC::Legacy);
         relocation->setRandomSeed(20260829);
         relocation->setUseCavityBias(false);
         relocation->setLigandAtoms({0});
@@ -2499,6 +2646,60 @@ void testTriclinicRejectedOnCuda() {
         return;
     }
     throw std::runtime_error("CUDA RelocationMC accepted a triclinic box.");
+}
+
+void testRuntimeBoxValidation() {
+    platform.setPropertyDefaultValue("UseCpuPme", "false");
+    for (bool useMtm : {false, true}) {
+        RelocationMC* relocation;
+        std::unique_ptr<System> system = createRefreshTestSystem(relocation, false, "");
+        relocation->setUseCavityBias(!useMtm);
+        relocation->setOrientationsEnabled(useMtm);
+        relocation->setUseLegacyAsymmetricEnergies(false);
+        relocation->setProtocolVersion(useMtm ? RelocationMC::MTM : RelocationMC::Legacy);
+        VerletIntegrator integrator(0.001);
+        Context context(*system, integrator, platform);
+        context.setPositions({Vec3(2, 2, 2), Vec3(2.25, 2, 2),
+                Vec3(0.25, 0.25, 0.25), Vec3(3.2, 3.0, 2.8)});
+        context.setVelocities(vector<Vec3>(4, Vec3(0.1, -0.2, 0.3)));
+        const State before = context.getState(State::Positions | State::Velocities);
+        auto requireUnchanged = [&]() {
+            const State after = context.getState(State::Positions | State::Velocities);
+            for (int atom = 0; atom < system->getNumParticles(); atom++) {
+                requireVecClose(after.getPositions()[atom], before.getPositions()[atom], 0.0,
+                        "Rejected box geometry changed positions.");
+                requireVecClose(after.getVelocities()[atom], before.getVelocities()[atom], 0.0,
+                        "Rejected box geometry changed velocities.");
+            }
+        };
+        // OpenMM rejects changing the shape of an existing rectangular
+        // Context before the plugin runs.  Test that explicit guard rather
+        // than expecting attemptExchange() to see an impossible box update.
+        requireThrowsContaining([&]() {
+            context.setPeriodicBoxVectors(Vec3(4, 0, 0), Vec3(0.2, 4, 0), Vec3(0, 0, 4));
+        }, "box shape has changed from rectangular to triclinic",
+                "OpenMM did not reject a runtime box-shape change as expected.");
+        context.setPeriodicBoxVectors(Vec3(4, 0, 0), Vec3(0, 4, 0), Vec3(0, 0, 4));
+        requireUnchanged();
+        // An orthorhombic contraction is legal in OpenMM but can make the
+        // sphere invalid.  This reaches the plugin's runtime geometry guard.
+        relocation->setSphereRadius(1.25);
+        relocation->updateParametersInContext(context);
+        context.setPeriodicBoxVectors(Vec3(2, 0, 0), Vec3(0, 2, 0), Vec3(0, 0, 2));
+        requireThrowsContaining([&]() { relocation->attemptExchange(context); },
+                "positive inner and outer box volumes", "A contracted box with an invalid sphere was not rejected.");
+        requireUnchanged();
+        context.setPeriodicBoxVectors(Vec3(4, 0, 0), Vec3(0, 4, 0), Vec3(0, 0, 4));
+        // Cover both self-overlap with still-positive outer volume, and a
+        // negative outer volume that previously became log(nonpositive).
+        for (double radius : {2.1, 3.0}) {
+            relocation->setSphereRadius(radius);
+            relocation->updateParametersInContext(context);
+            requireThrowsContaining([&]() { relocation->attemptExchange(context); },
+                    "positive inner and outer box volumes", "An invalid sphere geometry was not rejected.");
+            requireUnchanged();
+        }
+    }
 }
 
 void testMtmContextPrecisionPositionChain() {
@@ -2730,6 +2931,11 @@ void testMtmContextPrecisionPositionChain() {
 int main(int argc, char* argv[]) {
     try {
         initializeTests(argc, argv);
+        if (std::getenv("RELOCATIONMC_SHADOW_ONLY")) {
+            testCupoBackendRejected();
+            testCupoOMMShadow();
+            return 0;
+        }
         const bool loggingOnly = std::getenv("RELOCATIONMC_LOGGING_ONLY") != nullptr;
         const bool nonfiniteOnly = std::getenv("RELOCATIONMC_NONFINITE_ONLY") != nullptr;
         const bool runSlow = std::getenv("RELOCATIONMC_RUN_SLOW_TESTS") != nullptr;
@@ -2757,8 +2963,11 @@ int main(int argc, char* argv[]) {
         testGpuNonfiniteProposalsFailClosed();
         testNonfiniteDecisionPreservesContextState();
         testMinimalCudaProtocol();
+        testRuntimeBoxValidation();
         testMtmFullAttemptAndStateSafety();
         testMtmUnsupportedConfigurationsRejected();
+        testCupoBackendRejected();
+        testCupoOMMShadow();
         testInnerCandidateRigidGeometryAcrossBoundary();
         testUnsupportedLabileExceptionsRejected();
         testRejectedMovePreservesCoordinates();

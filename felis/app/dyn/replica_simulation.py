@@ -66,13 +66,12 @@ def mainfunc(argv: list[str]) -> None:
     traj_dt_ps = gk.integrator.dt_ps
     is_boresch_restraint = False
 
-
     replica_0 = Replica(
         system=osys,
         topology=otop,
         is_boresch_restraint=is_boresch_restraint,
         replica_id=0,
-        lambda_schedules = DEFAULT_LAMBDA_SCHEDULES,
+        lambda_schedules=DEFAULT_LAMBDA_SCHEDULES,
         pressure=gk.integrator.targetP_bar,
         temperature=gk.integrator.targetT_K,
         initial_positions=pos0,
@@ -81,9 +80,14 @@ def mainfunc(argv: list[str]) -> None:
         velocity_seed=gk.integrator.randomseed,
     )
     replica_0.set_integrator(get_integrator(gk))
-    replica_0.set_num_replicas(1) # This is a single replica simulation.
-    platform = Platform.getPlatformByName("CUDA")
-    platform_properties = {"Precision": "mixed", "DeviceIndex": "0"}
+    replica_0.set_num_replicas(1)  # This is a single replica simulation.
+    platform_name = gk.openmm.platform
+    platform = Platform.getPlatformByName(platform_name)
+    platform_properties = (
+        {"Precision": gk.openmm.precision, "DeviceIndex": "0"}
+        if platform_name == "CUDA"
+        else {}
+    )
     replica_0.set_platform(platform, platform_properties)
     replica_0.init_context()
 

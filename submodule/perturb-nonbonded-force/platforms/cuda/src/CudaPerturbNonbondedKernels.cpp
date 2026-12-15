@@ -544,6 +544,8 @@ void CudaCalcPerturbNonbondedForceKernel::commonInitialize(const System& system,
                 if (doLJPME) {
                     gridElements = max(gridElements, dispersionGridSizeX*dispersionGridSizeY*dispersionGridSizeZ);
                 }
+                // R2C/C2R FFTs require complex-sized workspace in both buffers.
+                // The inverse output in grid1 is nevertheless contiguous real data.
                 pmeGrid1.initialize(cu, gridElements, 2*elementSize, "pmeGrid1");
                 pmeGrid2.initialize(cu, gridElements, 2*elementSize, "pmeGrid2");
                 scratchPmeGrid1.initialize(cu, gridElements, 2*elementSize, "scratchPmeGrid1");
@@ -1724,6 +1726,8 @@ void CudaCalcPerturbNonbondedForceKernel::getInteractionEnergyForRealParticlesCu
         CudaArrayDevicePointer excludedAtomCounts, CudaArrayDevicePointer excludedAtoms,
         CudaArrayDevicePointer forces, CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Particle energy queries currently require a single CUDA device.");
     if (numRealAtoms < 0)
@@ -1759,6 +1763,8 @@ void CudaCalcPerturbNonbondedForceKernel::getDirectEnergyForCandidateParticlesCu
         CudaArrayDevicePointer parameters, CudaArrayDevicePointer forces,
         CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Particle energy queries currently require a single CUDA device.");
     if (nonbondedMethod != PME)
@@ -1793,6 +1799,8 @@ void CudaCalcPerturbNonbondedForceKernel::getDirectEnergyForCandidateParticlesCu
         CudaArrayDevicePointer positionCorrection, CudaArrayDevicePointer parameters,
         CudaArrayDevicePointer forces, CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Context-precision particle energy queries currently require a single CUDA device.");
     if (nonbondedMethod != PME)
@@ -1832,6 +1840,8 @@ void CudaCalcPerturbNonbondedForceKernel::getDirectEnergyForCandidateSubsetCuda(
         CudaArrayDevicePointer parameters, int numSourceAtoms,
         CudaArrayDevicePointer sourceAtomIndices, CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Candidate-subset direct queries currently require a single CUDA device.");
     if (nonbondedMethod != PME)
@@ -1861,6 +1871,8 @@ void CudaCalcPerturbNonbondedForceKernel::getDirectEnergyForCandidateSubsetCudaC
         int numSourceAtoms, CudaArrayDevicePointer sourceAtomIndices,
         CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Context-precision candidate-subset direct queries currently require a single CUDA device.");
     if (nonbondedMethod != PME)
@@ -1893,6 +1905,8 @@ void CudaCalcPerturbNonbondedForceKernel::getDirectEnergyForRealParticlesPmeCuda
         ContextImpl&, int numRealAtoms, CudaArrayDevicePointer realAtomIndices,
         int numAtomsPerMolecule, CudaArrayDevicePointer energies) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Real PME direct queries currently require a single CUDA device.");
     if (nonbondedMethod != PME)
@@ -1918,6 +1932,8 @@ void CudaCalcPerturbNonbondedForceKernel::getPMEPotentialFromParticlesCuda(
         CudaArrayDevicePointer sourceCharges, int numQueryPositions,
         CudaArrayDevicePointer queryPositions, CudaArrayDevicePointer queryPotentials) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("PME scratch potential queries currently require a single CUDA device.");
     if (nonbondedMethod != PME || pmePotentialKernel == NULL || !scratchPmeSpreadKernel)
@@ -1985,6 +2001,8 @@ void CudaCalcPerturbNonbondedForceKernel::getPMEPotentialFromParticlesCudaContex
         int numQueryPositions, CudaArrayDevicePointer queryPositionBase,
         CudaArrayDevicePointer queryPositionCorrection, CudaArrayDevicePointer queryPotentials) {
     ContextSelector selector(cu);
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting CUDA particle energies or PME potentials.");
     if (cu.getNumContexts() != 1)
         throw OpenMMException("Context-precision PME scratch potential queries currently require a single CUDA device.");
     if (nonbondedMethod != PME || pmePotentialContextPrecisionKernel == NULL ||
@@ -2059,6 +2077,11 @@ void CudaCalcPerturbNonbondedForceKernel::getPMECandidateSelfEnergiesCuda(
         ContextImpl& context, int numCandidates, int numAtomsPerCandidate,
         CudaArrayDevicePointer candidatePositions, CudaArrayDevicePointer candidateCharges,
         CudaArrayDevicePointer energies) {
+    ContextSelector selector(cu);
+    if (cu.getNumContexts() != 1)
+        throw OpenMMException("PME candidate self energy queries currently require a single CUDA device.");
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting PME candidate self energies.");
     if (numCandidates < 0 || numAtomsPerCandidate <= 0)
         throw OpenMMException("PME candidate self energy counts are invalid.");
     if (numCandidates == 0)
@@ -2089,6 +2112,11 @@ void CudaCalcPerturbNonbondedForceKernel::getPMECandidateSelfEnergiesCudaContext
         CudaArrayDevicePointer candidatePositionBase,
         CudaArrayDevicePointer candidatePositionCorrection,
         CudaArrayDevicePointer candidateCharges, CudaArrayDevicePointer energies) {
+    ContextSelector selector(cu);
+    if (cu.getNumContexts() != 1)
+        throw OpenMMException("PME candidate self energy queries currently require a single CUDA device.");
+    if (!hasInitializedKernel)
+        throw OpenMMException("Evaluate the Context energy once before requesting PME candidate self energies.");
     if (numCandidates < 0 || numAtomsPerCandidate <= 0)
         throw OpenMMException("Context-precision PME candidate self energy counts are invalid.");
     if (numCandidates == 0)
@@ -2248,7 +2276,7 @@ void CudaCalcPerturbNonbondedForceKernel::getPMEPotentialAtPositionsCudaContextP
 }
 
 vector<double> CudaCalcPerturbNonbondedForceKernel::getPerturbDispersionCorrections() {
-    if (nonbondedMethod == NoCutoff || nonbondedMethod == CutoffNonPeriodic){
+    if (nonbondedMethod == PerturbNonbondedForce::NoCutoff || nonbondedMethod == PerturbNonbondedForce::CutoffNonPeriodic){
         return vector<double>({0.0, 0.0});
     }
 
@@ -2351,7 +2379,7 @@ double CudaCalcPerturbNonbondedForceKernel::calcCachedPerturbDispersionCorrectio
     std::vector<std::array<double, 4>> sigmaEpsilonParams,
     std::vector<std::array<bool, 2>> particleTypes,
     double rest2_scale, double lambdaA, double lambdaB) {
-    if (nonbondedMethod == NoCutoff || nonbondedMethod == CutoffNonPeriodic){
+    if (nonbondedMethod == PerturbNonbondedForce::NoCutoff || nonbondedMethod == PerturbNonbondedForce::CutoffNonPeriodic){
         return 0.0;
     }
 

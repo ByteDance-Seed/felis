@@ -19,10 +19,70 @@ Notes
 
 import logging
 
+import numpy as np
+
 from bytemol.toolkit.gmxtool.topparse import TopoAtomTypes, TopoFullSystem
 from felis.utils.element_guesser import guess_symbol
 
 logger = logging.getLogger(__name__)
+
+_WATER_MODEL_SIGNATURES = {
+    "tip3p": {
+        "charges": (-0.834, 0.417),
+        "oxygen_vw": (0.315061, 0.636386),
+        "settle": (0.09572, 0.15139),
+    },
+    "opc3": {
+        "charges": (-0.895170, 0.447585),
+        "oxygen_vw": (0.317427035094, 0.683690704),
+        "settle": (0.09788820, 0.15985070),
+    },
+}
+
+
+def _identify_three_site_water_model(mol_topo) -> str | None:
+    if mol_topo.natoms != 3 or len(mol_topo.settles) != 1:
+        return None
+
+    masses = np.asarray(mol_topo.get_masses())
+    oxygen_indices = np.flatnonzero(np.isclose(masses, 16.0, atol=0.02))
+    hydrogen_indices = np.flatnonzero(np.isclose(masses, 1.008, atol=0.02))
+    if len(oxygen_indices) != 1 or len(hydrogen_indices) != 2:
+        return None
+
+    oxygen_index = oxygen_indices[0]
+    charges = np.asarray(mol_topo.get_charges())
+    oxygen_vw = mol_topo.get_vw()[oxygen_index]
+    settle = mol_topo.settles[0]
+
+    for model, signature in _WATER_MODEL_SIGNATURES.items():
+        oxygen_charge, hydrogen_charge = signature["charges"]
+        if (np.isclose(charges[oxygen_index], oxygen_charge, atol=1.e-6)
+                and np.allclose(charges[hydrogen_indices], hydrogen_charge, atol=1.e-6)
+                and np.allclose(oxygen_vw, signature["oxygen_vw"], atol=1.e-6)
+                and np.allclose((settle.doh, settle.dhh), signature["settle"], atol=1.e-6)):
+            return model
+    return None
+
+
+def check_water_model_compatibility(top_files: list[str | None], bulk_water_model: str):
+    """Reject existing TIP3P/OPC3 waters that differ from the bulk model."""
+    mismatches = []
+    for top_file in top_files:
+        if top_file is None:
+            continue
+        topo = TopoFullSystem.from_file(top_file)
+        for molecule, topo_index in zip(topo.molecules, topo.mol_to_topo_index):
+            existing_model = _identify_three_site_water_model(topo.mol_topos[topo_index])
+            if existing_model is not None and existing_model != bulk_water_model:
+                mismatches.append(
+                    f"{top_file}: molecule type '{molecule.name}' contains {molecule.nr} "
+                    f"{existing_model.upper()} water molecule(s)")
+
+    if mismatches:
+        raise ValueError(
+            f"Water model mismatch: {'; '.join(mismatches)}, but the configured bulk water model is "
+            f"{bulk_water_model.upper()}. Mixing these water models would produce inconsistent simulation parameters.")
 
 
 def get_top_system_symbols(top_file: str) -> list[str]:

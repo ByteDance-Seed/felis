@@ -13,6 +13,7 @@ class Simulation:
     def __init__(self, topology, system, integrator, platform=None, platformProperties=None, state=None):
         self.reporters = []
         self.context = Context()
+        self.system = system
         self.integrator = integrator
         self.topology = topology
         self.currentStep = 0

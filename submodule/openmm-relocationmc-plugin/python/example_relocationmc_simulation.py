@@ -61,9 +61,7 @@ def parse_args():
     parser.add_argument("--sphere-radius", type=float, default=0.5, help="Inner sphere radius in nm")
     parser.add_argument("--exchange-frequency", type=int, default=1000, help="MD steps between automatic MC attempts")
     parser.add_argument("--candidate-count", type=int, default=300,
-                        help="Candidate poses per MTM attempt, or anchor sites for the Legacy protocol")
-    parser.add_argument("--protocol", choices=("mtm", "legacy"), default="mtm",
-                        help="Relocation protocol; MTM is the statistically balanced default")
+                        help="Candidate anchor sites per MC attempt (expanded to sites x 60 orientations unless disabled)")
     parser.add_argument("--seed", type=int, default=20260829, help="RelocationMC random seed")
     parser.add_argument("--disable-orientations", action="store_true", help="Use only the identity orientation")
     parser.add_argument("--disable-cavity-bias", action="store_true", help="Disable the cavity volume term")
@@ -87,12 +85,6 @@ def parse_args():
                         (args.candidate_count, "--candidate-count")):
         if value <= 0:
             parser.error(f"{name} must be positive")
-    if args.protocol == "mtm" and args.disable_orientations:
-        parser.error("--disable-orientations is only valid with --protocol legacy")
-    if args.protocol == "mtm" and not args.disable_cavity_bias:
-        args.disable_cavity_bias = True
-    if args.protocol == "mtm" and args.legacy_asymmetric_energies:
-        parser.error("--legacy-asymmetric-energies is only valid with --protocol legacy")
     return args
 
 
@@ -147,7 +139,8 @@ def find_labile_molecules(topology, residue_name, ordered_names, reference_name)
     return molecules
 
 
-def convert_standard_nonbonded(system, plugin_module, openmm, unit, cutoff_nm):
+def convert_standard_nonbonded(system, plugin_module, openmm, unit):
+    """Convert PME parameters without overriding settings from a serialized System."""
     existing = [force for force in system.getForces() if plugin_module.PerturbNonbondedForce.isinstance(force)]
     if existing:
         if len(existing) != 1:
@@ -159,19 +152,37 @@ def convert_standard_nonbonded(system, plugin_module, openmm, unit, cutoff_nm):
     if len(standard) != 1:
         raise ValueError("System must contain one NonbondedForce or one PerturbNonbondedForce")
     index, source = standard[0]
+    if source.getNonbondedMethod() != openmm.NonbondedForce.PME:
+        raise ValueError("RelocationMC requires PME; automatic conversion will not change the nonbonded method")
+    if source.getUseSwitchingFunction():
+        raise ValueError("automatic NonbondedForce conversion does not support an LJ switching function")
     if source.getNumParticleParameterOffsets() or source.getNumExceptionParameterOffsets():
         raise ValueError("automatic NonbondedForce conversion does not support parameter offsets")
+    for exception in range(source.getNumExceptions()):
+        _, _, charge_product, _, epsilon = source.getExceptionParameters(exception)
+        if (charge_product.value_in_unit(unit.elementary_charge**2) != 0.0 or
+                epsilon.value_in_unit(unit.kilojoule_per_mole) != 0.0):
+            raise ValueError("automatic NonbondedForce conversion requires zero charge product and epsilon for exceptions")
+    plugin_defaults = {"lambdaA_charge": 1.0, "lambdaB_charge": 0.0,
+                       "lambdaC_charge": 0.0, "rest2_scale": 1.0,
+                       "lambdaA_vdw": 1.0, "lambdaB_vdw": 0.0}
+    source_globals = {source.getGlobalParameterName(i): source.getGlobalParameterDefaultValue(i)
+                      for i in range(source.getNumGlobalParameters())}
+    if source_globals.keys() & plugin_defaults.keys():
+        raise ValueError("source global parameter names conflict with PerturbNonbonded lambda parameters")
 
     target = plugin_module.PerturbNonbondedForce()
-    target.setName("perturb_nonbonded")
+    target.setName(source.getName())
     target.setForceGroup(source.getForceGroup())
     target.setNonbondedMethod(plugin_module.PerturbNonbondedForce.PME)
-    target.setCutoffDistance(cutoff_nm)
+    target.setCutoffDistance(source.getCutoffDistance().value_in_unit(unit.nanometer))
+    alpha, nx, ny, nz = source.getPMEParameters()
+    target.setPMEParameters(alpha.value_in_unit(unit.nanometer**-1), nx, ny, nz)
+    target.setIncludeDirectSpace(source.getIncludeDirectSpace())
     target.setReactionFieldDielectric(source.getReactionFieldDielectric())
     target.setEwaldErrorTolerance(source.getEwaldErrorTolerance())
     target.setUseSwitchingFunction(source.getUseSwitchingFunction())
-    if source.getUseSwitchingFunction():
-        target.setSwitchingDistance(source.getSwitchingDistance().value_in_unit(unit.nanometer))
+    target.setSwitchingDistance(source.getSwitchingDistance().value_in_unit(unit.nanometer))
     target.setUseDispersionCorrection(source.getUseDispersionCorrection())
     target.setExceptionsUsePeriodicBoundaryConditions(source.getExceptionsUsePeriodicBoundaryConditions())
     target.setReciprocalSpaceForceGroup(source.getReciprocalSpaceForceGroup())
@@ -190,9 +201,7 @@ def convert_standard_nonbonded(system, plugin_module, openmm, unit, cutoff_nm):
             sigma.value_in_unit(unit.nanometer),
             epsilon.value_in_unit(unit.kilojoule_per_mole),
         )
-    for name, default in (("lambdaA_charge", 1.0), ("lambdaB_charge", 0.0),
-                          ("lambdaC_charge", 0.0), ("rest2_scale", 1.0),
-                          ("lambdaA_vdw", 1.0), ("lambdaB_vdw", 0.0)):
+    for name, default in {**source_globals, **plugin_defaults}.items():
         target.addGlobalParameter(name, default)
     system.removeForce(index)
     system.addForce(target)
@@ -243,7 +252,7 @@ def run(args):
         positions = topology_pdb.positions
 
     perturb_force = convert_standard_nonbonded(
-        system, PerturbNonbondedPlugin, openmm, unit, args.cutoff_nm
+        system, PerturbNonbondedPlugin, openmm, unit
     )
     center_atoms = find_ligand_center_atoms(
         topology, args.ligand_center_indices, args.ligand_resname,
@@ -272,8 +281,6 @@ def run(args):
         args.temperature, args.sphere_radius,
         args.exchange_frequency, args.candidate_count,
     )
-    if args.protocol == "legacy":
-        relocation.setProtocolVersion(RelocationMC.Legacy)
     relocation.setRandomSeed(args.seed)
     relocation.setLigandAtoms(center_atoms)
     relocation.setLabileMolSiteParameters([

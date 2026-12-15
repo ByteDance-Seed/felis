@@ -4,30 +4,25 @@
 # See THIRD_PARTY_NOTICES for the full MIT notice.
 # SPDX-License-Identifier: MIT
 
-FILE(GLOB CUDA_KERNELS ${CUDA_SOURCE_DIR}/kernels/*.cu)
-SET(CUDA_FILE_DECLARATIONS)
-SET(CUDA_FILE_DEFINITIONS)
-CONFIGURE_FILE(${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.cpp.in ${CUDA_KERNELS_CPP})
+FILE(GLOB CUDA_KERNELS "${CUDA_SOURCE_DIR}/kernels/*.cu")
+SET(CUDA_FILE_DECLARATIONS "")
+SET(CUDA_FILE_DEFINITIONS "")
 FOREACH(file ${CUDA_KERNELS})
-    # Load the file contents and process it.
-    FILE(STRINGS ${file} file_content NEWLINE_CONSUME)
-    # Replace all backslashes by double backslashes as they are being put in a C string.
-    # Be careful not to replace the backslash before a semicolon as that is the CMAKE
-    # internal escaping of a semicolon to prevent it from acting as a list seperator.
-    STRING(REGEX REPLACE "\\\\([^;])" "\\\\\\\\\\1" file_content "${file_content}")
-    # Escape double quotes as being put in a C string.
+    # Treat kernel source as a string, not a CMake list.  Escape it for a C++
+    # string literal while preserving semicolons (FILE READ normalizes CRLF).
+    FILE(READ "${file}" file_content)
+    STRING(REPLACE "\\" "\\\\" file_content "${file_content}")
     STRING(REPLACE "\"" "\\\"" file_content "${file_content}")
-    # Split in separate C strings for each line.
+    STRING(REPLACE "\r" "\\r" file_content "${file_content}")
     STRING(REPLACE "\n" "\\n\"\n\"" file_content "${file_content}")
 
-    # Determine a name for the variable that will contain this file's contents
-    FILE(RELATIVE_PATH filename ${CUDA_SOURCE_DIR}/kernels ${file})
-    STRING(LENGTH ${filename} filename_length)
-    MATH(EXPR filename_length ${filename_length}-3)
-    STRING(SUBSTRING ${filename} 0 ${filename_length} variable_name)
+    GET_FILENAME_COMPONENT(variable_name "${file}" NAME_WE)
+    STRING(APPEND CUDA_FILE_DECLARATIONS "    static const std::string ${variable_name};\n")
+    STRING(APPEND CUDA_FILE_DEFINITIONS
+        "const string ${CUDA_SOURCE_CLASS}::${variable_name} = \"${file_content}\";\n")
+ENDFOREACH()
 
-    # Record the variable declaration and definition.
-    SET(CUDA_FILE_DECLARATIONS ${CUDA_FILE_DECLARATIONS}static\ const\ std::string\ ${variable_name};\n)
-    FILE(APPEND ${CUDA_KERNELS_CPP} const\ string\ ${CUDA_SOURCE_CLASS}::${variable_name}\ =\ \"${file_content}\"\;\n)
-ENDFOREACH(file)
-CONFIGURE_FILE(${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.h.in ${CUDA_KERNELS_H})
+# Generate complete files in one pass: never append to a previously generated
+# output, and leave timestamps untouched when the contents have not changed.
+CONFIGURE_FILE("${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.cpp.in" "${CUDA_KERNELS_CPP}" @ONLY)
+CONFIGURE_FILE("${CUDA_SOURCE_DIR}/${CUDA_SOURCE_CLASS}.h.in" "${CUDA_KERNELS_H}" @ONLY)

@@ -72,7 +72,8 @@ class ABStageExecution_sysA_em(ABStageExecutionBase):
         if stage not in planned_stages:
             return
 
-        em_version = acfg.md_sol_em_version
+        cfg = acfg.for_stage(stage)
+        em_version = cfg.md_sol_em_version
         cmd_sysA_em = [
             "python3",
             "-m",
@@ -85,7 +86,11 @@ class ABStageExecution_sysA_em(ABStageExecutionBase):
             "s:filename.crd:prepare/sysA.gro",
             "s:dir.trj:trj",
             f"i:integrator.minimize:{em_version}",
-            "i:integrator.nsnapshots:20",
+            f"i:integrator.nsnapshots:{cfg.md_em_nsnapshots}",
+            f"i:integrator.nstep_per_snapshot:{cfg.md_em_nstep_per_snapshot}",
+            *cfg.integrator_common_tkv(include_npt=False, include_dt_hmr=False),
+            *cfg.openmm_common_tkv(include_hremd=False),
+            *cfg.relaxation_dynamics_tkv(em_version),
         ]
         if job_context.run_one_call(cmd_sysA_em) != 0:
             raise RuntimeError("sysA energy minimization failed")
@@ -116,15 +121,17 @@ class ABStageExecution_sysA(ABStageExecutionBase):
         stage = self.stage
         planned_stages = self._planned_stages
         job_context = self._job_context
-        acfg = self._acfg
+        acfg = self._acfg.for_stage(stage)
         sdf_abs = self._sdf_abs
         n_cuda_devices = self._n_cuda_devices
 
         if stage not in planned_stages:
             return
 
-        gpu_ids = get_visible_cuda_devices()
-        assert len(gpu_ids) == n_cuda_devices
+        gpu_ids = []
+        if acfg.omm_platform == "CUDA":
+            gpu_ids = get_visible_cuda_devices()
+            assert len(gpu_ids) == n_cuda_devices
 
         sysA_lam = _select_sysA_lambdas(acfg, self.ligand_charge, job_context.prepare_dir)
 
@@ -146,24 +153,27 @@ class ABStageExecution_sysA(ABStageExecutionBase):
             "prepare/sysA_lam.json",
             "prepare/sysA_ab_ligatoms.json",
             "--tkv",
-            f"s:filename.stem:a0",
+            "s:filename.stem:a0",
             f"s:filename.monomer:{sdf_abs}",
             "s:filename.sys:prepare/sysA.top",
             "s:filename.crd:prepare/sysA_em.pdb",
             "s:filename.atom_ids:prepare/sysA_atom_ids.json",
             "s:dir.trj:trj",
-            f"i:openmm.checkpoint_interval:{acfg.md_checkpoint_interval}",
-            f"i:openmm.exchange_interval:{acfg.md_exchange_interval}",
-            f"s:openmm.tmp_directory:{acfg.omm_tmp_directory}",
-            "i:integrator.npt:1",
-            acfg.dt_tkv(),
-            acfg.hmr_tkv(),
+            *acfg.openmm_common_tkv(include_hremd=True),
+            *acfg.integrator_common_tkv(include_npt=True, include_dt_hmr=True),
             f"i:integrator.nstep_per_snapshot:{acfg.md_traj_interval}",
             f"i:integrator.nsnapshots:{acfg.md_sol_nsnapshots}",
             "--rextkv",
         ]
+        # Solvent-leg (sysA) boxes are small (~3 nm) and can violate CuPO's >=3-cell/axis
+        # cell-list minimum at init or under NPT fluctuations; keep sysA on OMM while
+        # preserving LRC and dynamics settings.
+        cmd[cmd.index("--rextkv"):cmd.index("--rextkv")] = acfg.backend_tkv(perturb_nonbonded_backend="omm")
         cmd.extend([f"i:ab.ilam:{vv}" for vv in range(num_lambdas)])
-        mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
+        if acfg.omm_platform == "CUDA":
+            mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
+        else:
+            mps_cmd = cmd
 
         if job_context.run_one_call(mps_cmd) != 0:
             raise RuntimeError("sysA failed")
@@ -179,33 +189,38 @@ class ABStageExecution_sysA_opt_lambdas(ABStageExecutionBase):
         sdf_abs: str,
         n_cuda_devices: int,
         opt_dir_name: str = "opt_lambdas_sysA",
-        nsnapshots: int = 200,
-        traj_interval: int = 5000,
-        exchange_interval: int = 1000,
-        checkpoint_interval: int = 20000,
-        max_iter: int = 5,
-        eta: float = 0.5,
-        charge_k: float = 8.0,
-        charge_x0: float = 0.5,
-        vdw_k: float = 8.0,
-        vdw_x0: float = 0.5,
+        nsnapshots: int = None,
+        traj_interval: int = None,
+        exchange_interval: int = None,
+        checkpoint_interval: int = None,
+        max_iter: int = None,
+        eta: float = None,
+        charge_k: float = None,
+        charge_x0: float = None,
+        vdw_k: float = None,
+        vdw_x0: float = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
-        self._acfg = acfg
+        stage_cfg = acfg.for_stage(ABStage.sysA_opt_lambdas_v2)
+        self._acfg = stage_cfg
         self._sdf_abs = sdf_abs
         self._n_cuda_devices = n_cuda_devices
         self._opt_dir_name = opt_dir_name
-        self._nsnapshots = nsnapshots
-        self._traj_interval = traj_interval
-        self._exchange_interval = exchange_interval
-        self._checkpoint_interval = checkpoint_interval
-        self._max_iter = max_iter
-        self._eta = eta
-        self._charge_k = charge_k
-        self._charge_x0 = charge_x0
-        self._vdw_k = vdw_k
-        self._vdw_x0 = vdw_x0
+        self._nsnapshots = stage_cfg.opt_lam_nsnapshots if nsnapshots is None else nsnapshots
+        self._traj_interval = stage_cfg.opt_lam_traj_interval if traj_interval is None else traj_interval
+        self._exchange_interval = (
+            stage_cfg.opt_lam_exchange_interval if exchange_interval is None else exchange_interval
+        )
+        self._checkpoint_interval = (
+            stage_cfg.opt_lam_checkpoint_interval if checkpoint_interval is None else checkpoint_interval
+        )
+        self._max_iter = stage_cfg.opt_lam_max_iter if max_iter is None else max_iter
+        self._eta = stage_cfg.opt_lam_eta if eta is None else eta
+        self._charge_k = stage_cfg.opt_lam_charge_k if charge_k is None else charge_k
+        self._charge_x0 = stage_cfg.opt_lam_charge_x0 if charge_x0 is None else charge_x0
+        self._vdw_k = stage_cfg.opt_lam_vdw_k if vdw_k is None else vdw_k
+        self._vdw_x0 = stage_cfg.opt_lam_vdw_x0 if vdw_x0 is None else vdw_x0
 
         if not Path(self._sdf_abs).exists():
             raise ValueError(f"SDF file {self._sdf_abs} does not exist.")
@@ -254,18 +269,23 @@ class ABStageExecution_sysA_opt_lambdas(ABStageExecutionBase):
                 "s:filename.crd:prepare/sysA_em.pdb",
                 "s:filename.atom_ids:prepare/sysA_atom_ids.json",
                 "s:dir.trj:trj",
-                f"i:openmm.checkpoint_interval:{self._checkpoint_interval}",
-                f"i:openmm.exchange_interval:{self._exchange_interval}",
-                f"s:openmm.tmp_directory:{acfg.omm_tmp_directory}",
-                "i:integrator.npt:1",
-                acfg.dt_tkv(),
-                acfg.hmr_tkv(),
+                *acfg.openmm_common_tkv(
+                    include_hremd=True,
+                    checkpoint_interval=self._checkpoint_interval,
+                    exchange_interval=self._exchange_interval,
+                ),
+                *acfg.integrator_common_tkv(include_npt=True, include_dt_hmr=True),
                 f"i:integrator.nstep_per_snapshot:{self._traj_interval}",
                 f"i:integrator.nsnapshots:{self._nsnapshots}",
                 "--rextkv",
             ]
+            # Keep solvent-leg (sysA) optimization on OMM for the same small-box reason.
+            cmd[cmd.index("--rextkv"):cmd.index("--rextkv")] = acfg.backend_tkv(perturb_nonbonded_backend="omm")
             cmd.extend([f"i:ab.ilam:{vv}" for vv in range(num_lambdas)])
-            mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
+            if acfg.omm_platform == "CUDA":
+                mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
+            else:
+                mps_cmd = cmd
 
             logger.info(f"iter={k} launching short HREMD: {iter_dir}")
             if job_context.run_one_call(mps_cmd, working_dir=str(iter_dir)) != 0:
@@ -314,8 +334,10 @@ class ABStageExecution_sysA_opt_lambdas(ABStageExecutionBase):
             job_context.write_stage_done(stage)
             return
 
-        gpu_ids = get_visible_cuda_devices()
-        assert len(gpu_ids) == n_cuda_devices
+        gpu_ids = []
+        if self._acfg.omm_platform == "CUDA":
+            gpu_ids = get_visible_cuda_devices()
+            assert len(gpu_ids) == n_cuda_devices
 
         opt_root = Path(job_context.working_dir) / self._opt_dir_name
         opt_root.mkdir(parents=True, exist_ok=True)

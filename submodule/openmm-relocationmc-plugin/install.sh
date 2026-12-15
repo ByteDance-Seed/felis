@@ -9,12 +9,15 @@ SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILD_DIR=${BUILD_DIR:-"${SOURCE_DIR}/build"}
 OPENMM_DIR=${OPENMM_DIR:-}
 PERTURB_NONBONDED_DIR=${PERTURB_NONBONDED_DIR:-}
+CUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR:-}
 INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX:-}
 PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE:-}
 PYTHON_INSTALL_DIR=${PYTHON_INSTALL_DIR:-}
 BUILD_JOBS=${BUILD_JOBS:-}
 BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
 CUDA_TEST_MODE=auto
+MIN_CUDA_MAJOR=13
+MIN_CUDA_MINOR=4
 BUILD_PYTHON=on
 RUN_TESTS=on
 CMAKE_EXTRA_ARGS=()
@@ -23,7 +26,8 @@ usage() {
     cat <<'EOF'
 Build, test, and install RelocationMCPlugin from source.
 
-CUDA and a CUDA-enabled PerturbNonbondedPlugin installation are required.
+CUDA Toolkit >= 13.4, a CuPO runtime, and a CuPO-enabled PerturbNonbondedPlugin
+installation are strictly required.
 
 Usage: ./install.sh [options] [-- extra-cmake-arguments]
 
@@ -32,6 +36,8 @@ Options:
                           from the selected Python environment.
   --perturb-prefix PATH   PerturbNonbonded installation prefix. Defaults to
                           the native installation prefix, then OPENMM_DIR.
+  --cupo-runtime-dir PATH CuPO runtime installation root containing include/cupo/dspace.h
+                          and lib/libcupo.so (or set CUPO_RUNTIME_DIR / CupoRuntime_DIR).
   --prefix PATH           Native installation prefix. Defaults to OPENMM_DIR.
   --build-dir PATH        CMake build directory. Defaults to ./build.
   --python PATH           Python executable. Defaults to python3.
@@ -45,8 +51,9 @@ Options:
   -h, --help              Show this help message.
 
 Environment equivalents:
-  OPENMM_DIR, PERTURB_NONBONDED_DIR, CMAKE_INSTALL_PREFIX, BUILD_DIR,
-  PYTHON_EXECUTABLE, PYTHON_INSTALL_DIR, BUILD_JOBS, and CMAKE_BUILD_TYPE.
+  OPENMM_DIR, PERTURB_NONBONDED_DIR, CUPO_RUNTIME_DIR, CupoRuntime_DIR,
+  CMAKE_INSTALL_PREFIX, BUILD_DIR, PYTHON_EXECUTABLE, PYTHON_INSTALL_DIR,
+  BUILD_JOBS, and CMAKE_BUILD_TYPE.
 EOF
 }
 
@@ -68,6 +75,7 @@ while (($#)); do
     case "$1" in
         --openmm-dir) (($# >= 2)) || die "$1 requires a path"; OPENMM_DIR=$2; shift 2 ;;
         --perturb-prefix) (($# >= 2)) || die "$1 requires a path"; PERTURB_NONBONDED_DIR=$2; shift 2 ;;
+        --cupo-runtime-dir) (($# >= 2)) || die "$1 requires a path"; CUPO_RUNTIME_DIR=$2; shift 2 ;;
         --prefix) (($# >= 2)) || die "$1 requires a path"; INSTALL_PREFIX=$2; shift 2 ;;
         --build-dir) (($# >= 2)) || die "$1 requires a path"; BUILD_DIR=$2; shift 2 ;;
         --python) (($# >= 2)) || die "$1 requires a path"; PYTHON_EXECUTABLE=$2; shift 2 ;;
@@ -107,8 +115,24 @@ has_perturb_installation() {
     local prefix=$1
     [[ -f "${prefix}/include/PerturbNonbondedForce.h" ]] &&
         [[ -f "${prefix}/include/internal/PerturbNonbondedForceImpl.h" ]] &&
+        [[ -f "${prefix}/include/internal/PerturbNonbondedBuildConfig.h" ]] &&
+        grep -Eq 'PERTURB_NONBONDED_CUPO_ENABLED[[:space:]]+1' "${prefix}/include/internal/PerturbNonbondedBuildConfig.h" &&
         [[ -f "${prefix}/lib/libPerturbNonbondedPlugin.so" ]] &&
         [[ -f "${prefix}/lib/plugins/libPerturbNonbondedForceCUDA.so" ]]
+}
+
+has_cupo_runtime() {
+    local root=$1
+    local has_inc=0
+    local has_lib=0
+    [[ -f "${root}/include/cupo/dspace.h" || -f "${root}/../include/cupo/dspace.h" ]] && has_inc=1
+    for libdir in "${root}/lib" "${root}/lib64" "${root}/build" "${root}"; do
+        if [[ -f "${libdir}/libcupo.so" || -f "${libdir}/libcupo.dylib" ]]; then
+            has_lib=1
+            break
+        fi
+    done
+    (( has_inc == 1 && has_lib == 1 ))
 }
 
 if [[ -z "${PERTURB_NONBONDED_DIR}" ]]; then
@@ -120,16 +144,38 @@ if [[ -z "${PERTURB_NONBONDED_DIR}" ]]; then
     done
 fi
 [[ -n "${PERTURB_NONBONDED_DIR}" ]] || \
-    die "RelocationMC requires a pre-installed CUDA-enabled PerturbNonbondedPlugin; install it first or pass --perturb-prefix"
+    die "RelocationMC strictly requires a pre-installed CuPO-enabled PerturbNonbondedPlugin; install it first or pass --perturb-prefix"
 has_perturb_installation "${PERTURB_NONBONDED_DIR}" || \
-    die "incomplete PerturbNonbondedPlugin installation under ${PERTURB_NONBONDED_DIR}; required headers, core library, and CUDA plugin must all be installed"
+    die "incomplete or non-CuPO PerturbNonbondedPlugin installation under ${PERTURB_NONBONDED_DIR}; headers, PERTURB_NONBONDED_CUPO_ENABLED=1 build config, core library, and CUDA plugin must all be installed"
+
+if [[ -z "${CUPO_RUNTIME_DIR}" && -z "${CupoRuntime_DIR:-}" ]]; then
+    for candidate in "${PERTURB_NONBONDED_DIR}" "${INSTALL_PREFIX}" "${OPENMM_DIR}"; do
+        if has_cupo_runtime "${candidate}"; then
+            CUPO_RUNTIME_DIR=${candidate}
+            break
+        fi
+    done
+fi
+if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+    has_cupo_runtime "${CUPO_RUNTIME_DIR}" || \
+        die "CuPO runtime is required, but cupo/dspace.h and libcupo were not found under ${CUPO_RUNTIME_DIR}"
+elif [[ -z "${CupoRuntime_DIR:-}" ]]; then
+    die "CuPO runtime is strictly required; pass --cupo-runtime-dir PATH or set CUPO_RUNTIME_DIR / CupoRuntime_DIR"
+fi
+
+CUPO_LIB_DIRS=""
+if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+    CUPO_LIB_DIRS="${CUPO_RUNTIME_DIR}/lib:${CUPO_RUNTIME_DIR}/lib64:${CUPO_RUNTIME_DIR}/build:${CUPO_RUNTIME_DIR}"
+fi
 
 if command -v ldd >/dev/null 2>&1; then
-    PERTURB_LDD_OUTPUT=$(LD_LIBRARY_PATH="${PERTURB_NONBONDED_DIR}/lib:${PERTURB_NONBONDED_DIR}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${LD_LIBRARY_PATH:-}" \
+    PERTURB_LDD_OUTPUT=$(LD_LIBRARY_PATH="${PERTURB_NONBONDED_DIR}/lib:${PERTURB_NONBONDED_DIR}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${CUPO_LIB_DIRS}:${LD_LIBRARY_PATH:-}" \
         ldd "${PERTURB_NONBONDED_DIR}/lib/plugins/libPerturbNonbondedForceCUDA.so" 2>&1) || \
         die "the pre-installed PerturbNonbonded CUDA plugin could not be inspected"
     [[ "${PERTURB_LDD_OUTPUT}" != *"not found"* ]] || \
         die "the pre-installed PerturbNonbonded CUDA plugin has unresolved shared-library dependencies"
+    [[ "${PERTURB_LDD_OUTPUT}" == *"libcupo"* ]] || \
+        die "the pre-installed PerturbNonbonded CUDA plugin is not linked against libcupo; rebuild PerturbNonbondedPlugin with CuPO enabled"
 fi
 
 if [[ -z "${BUILD_JOBS}" ]]; then
@@ -144,7 +190,14 @@ if [[ "${BUILD_PYTHON}" == on ]]; then
     fi
 fi
 
-command -v nvcc >/dev/null 2>&1 || die "CUDA is required, but nvcc was not found"
+command -v nvcc >/dev/null 2>&1 || die "CUDA >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR} is required, but nvcc was not found"
+NVCC_RELEASE=$(nvcc --version | sed -nE 's/.*release ([0-9]+\.[0-9]+).*/\1/p' | head -n 1)
+[[ -n "${NVCC_RELEASE}" ]] || die "could not determine CUDA version from nvcc --version"
+NVCC_MAJOR=${NVCC_RELEASE%%.*}
+NVCC_MINOR=${NVCC_RELEASE#*.}
+if (( NVCC_MAJOR < MIN_CUDA_MAJOR || (NVCC_MAJOR == MIN_CUDA_MAJOR && NVCC_MINOR < MIN_CUDA_MINOR) )); then
+    die "CUDA Toolkit >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR} is required, but found nvcc ${NVCC_RELEASE}"
+fi
 [[ -f "${OPENMM_DIR}/lib/plugins/libOpenMMCUDA.so" ]] || \
     die "CUDA is required, but ${OPENMM_DIR}/lib/plugins/libOpenMMCUDA.so was not found"
 
@@ -169,9 +222,16 @@ CMAKE_ARGS=(
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}"
     -DOPENMM_DIR="${OPENMM_DIR}"
     -DPERTURB_NONBONDED_INSTALL_DIR="${PERTURB_NONBONDED_DIR}"
+    -DRELOCATIONMC_BUILD_CUDA_LIB=ON
     -DBUILD_TESTING="$([[ "${RUN_TESTS}" == on ]] && echo ON || echo OFF)"
     -DBUILD_PYTHON_WRAPPERS="$([[ "${BUILD_PYTHON}" == on ]] && echo ON || echo OFF)"
 )
+if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+    CMAKE_ARGS+=("-DCUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR}")
+fi
+if [[ -n "${CupoRuntime_DIR:-}" ]]; then
+    CMAKE_ARGS+=("-DCupoRuntime_DIR=${CupoRuntime_DIR}")
+fi
 if [[ "${BUILD_PYTHON}" == on ]]; then
     CMAKE_ARGS+=(
         "-DPython3_EXECUTABLE=${PYTHON_EXECUTABLE}"
@@ -188,7 +248,8 @@ echo "  Perturb:      ${PERTURB_NONBONDED_DIR}"
 echo "  Prefix:       ${INSTALL_PREFIX}"
 echo "  Build:        ${BUILD_DIR}"
 echo "  Python:       ${BUILD_PYTHON}"
-echo "  CUDA build:   required"
+echo "  CUDA build:   required (nvcc ${NVCC_RELEASE} >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR})"
+echo "  CuPO:         required (${CUPO_RUNTIME_DIR:-${CupoRuntime_DIR}})"
 echo "  CUDA tests:   ${CUDA_TEST_VALUE}"
 
 cmake "${CMAKE_ARGS[@]}"
@@ -197,7 +258,7 @@ if [[ "${RUN_TESTS}" == on ]]; then
     if [[ "${CUDA_TEST_VALUE}" == ON ]]; then
         ctest --test-dir "${BUILD_DIR}" --output-on-failure
     else
-        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E Cuda
+        ctest --test-dir "${BUILD_DIR}" --output-on-failure -E "Cuda|CUDA"
     fi
 fi
 cmake --install "${BUILD_DIR}"
@@ -206,10 +267,14 @@ if [[ "${RUN_TESTS}" == on && "${BUILD_PYTHON}" == on ]]; then
     unset OPENMM_PLUGIN_DIR
     export RELOCATIONMC_PLUGIN_DIR="${INSTALL_PREFIX}/lib/plugins"
     export RELOCATIONMC_SMOKE_LOAD_CUDA="$([[ "${CUDA_TEST_VALUE}" == ON ]] && echo 1 || echo 0)"
+    EXTRA_LIB_DIRS="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${PERTURB_NONBONDED_DIR}/lib:${PERTURB_NONBONDED_DIR}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins"
+    if [[ -n "${CUPO_LIB_DIRS}" ]]; then
+        EXTRA_LIB_DIRS="${EXTRA_LIB_DIRS}:${CUPO_LIB_DIRS}"
+    fi
     if [[ "$(uname -s)" == Darwin ]]; then
-        export DYLD_LIBRARY_PATH="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${PERTURB_NONBONDED_DIR}/lib:${PERTURB_NONBONDED_DIR}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${DYLD_LIBRARY_PATH:-}"
+        export DYLD_LIBRARY_PATH="${EXTRA_LIB_DIRS}:${DYLD_LIBRARY_PATH:-}"
     else
-        export LD_LIBRARY_PATH="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${PERTURB_NONBONDED_DIR}/lib:${PERTURB_NONBONDED_DIR}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins:${LD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="${EXTRA_LIB_DIRS}:${LD_LIBRARY_PATH:-}"
     fi
     "${PYTHON_EXECUTABLE}" -m RelocationMCPlugin.testPluginInstallation
 fi

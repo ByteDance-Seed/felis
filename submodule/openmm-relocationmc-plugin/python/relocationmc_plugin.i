@@ -10,7 +10,14 @@
 %include "stdint.i"
 
 %typemap(out) std::vector<Vec3>* {
-    $result = copyVVec3ToList(*$1);
+    if ($1 == NULL) {
+        Py_INCREF(Py_None);
+        $result = Py_None;
+    } else {
+        $result = copyVVec3ToList(*$1);
+        if ($result == NULL)
+            SWIG_fail;
+    }
 }
 
 %{
@@ -26,13 +33,34 @@ namespace OpenMM {
 
 PyObject* copyVVec3ToList(const std::vector<Vec3>& values) {
     PyObject* list = PyList_New(values.size());
+    if (list == NULL)
+        return NULL;
+    // PyImport_AddModule returns a borrowed reference.
     PyObject* module = PyImport_AddModule("openmm");
+    if (module == NULL) {
+        Py_DECREF(list);
+        return NULL;
+    }
     PyObject* vec3 = PyObject_GetAttrString(module, "Vec3");
-    for (int i = 0; i < static_cast<int>(values.size()); i++) {
+    if (vec3 == NULL) {
+        Py_DECREF(list);
+        return NULL;
+    }
+    for (size_t i = 0; i < values.size(); i++) {
         const Vec3& value = values[i];
         PyObject* args = Py_BuildValue("(d,d,d)", value[0], value[1], value[2]);
+        if (args == NULL) {
+            Py_DECREF(vec3);
+            Py_DECREF(list);
+            return NULL;
+        }
         PyObject* item = PyObject_CallObject(vec3, args);
         Py_DECREF(args);
+        if (item == NULL) {
+            Py_DECREF(vec3);
+            Py_DECREF(list);
+            return NULL;
+        }
         PyList_SET_ITEM(list, i, item);
     }
     Py_DECREF(vec3);
@@ -79,6 +107,15 @@ struct LabileMolSiteParameters {
 
 struct ExchangeResult {
     ExchangeResult();
+    bool usedOMMShadowContext;
+    double totalWallSeconds;
+    double parentSyncSeconds;
+    double stateDownloadSeconds;
+    double stateUploadSeconds;
+    double energyPreparationSeconds;
+    double kernelWallSeconds;
+    double shadowInnerWallSeconds;
+    double parentCommitSeconds;
     bool attempted;
     bool accepted;
     bool exchangeToInner;
@@ -132,6 +169,8 @@ public:
             int exchangeFrequency = 100, int numCandidateSitesPerExchange = 300);
     void setProtocolVersion(ProtocolVersion protocol);
     ProtocolVersion getProtocolVersion() const;
+    void setUseOMMShadowContext(bool enabled);
+    bool getUseOMMShadowContext() const;
     void setTemperature(double temperature);
     double getTemperature() const;
     void setSphereRadius(double radius);

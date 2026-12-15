@@ -28,12 +28,16 @@ def mainfunc(gk_list: list[GlobalKeys]) -> None:
     with_pv = bool(gk.integrator.npt)
     checkpoint_interval = gk.openmm.checkpoint_interval
     tmp_directory = gk.openmm.tmp_directory
-    resume = gk.openmm.resume
+    resume = bool(gk.openmm.resume)
+    platform_name = getattr(gk.openmm, "platform", "CUDA")
+    precision = getattr(gk.openmm, "precision", "mixed")
+    exchange_strategy = getattr(gk.openmm, "exchange_strategy", "neighbor")
+    enable_profiling = bool(getattr(gk.openmm, "enable_profiling", False))
 
     # CUDA_VISIBLE_DEVICES may contain physical IDs or UUIDs, but OpenMM
     # DeviceIndex must use the dense logical ordinals visible to this process.
-    gpu_ids = get_cuda_device_indices()
-    logger.info(f"Detected logical GPU ids: {gpu_ids}")
+    gpu_ids = get_cuda_device_indices() if platform_name == "CUDA" else []
+    logger.info(f"Detected logical GPU ids: {gpu_ids} (platform={platform_name})")
 
     run_hremd(
         replicas=replicas,
@@ -44,10 +48,12 @@ def mainfunc(gk_list: list[GlobalKeys]) -> None:
         task_dir=task_dir,
         temperature=gk.integrator.targetT_K,
         gpu_devices=gpu_ids,
-        exchange_strategy="neighbor",
+        exchange_strategy=exchange_strategy,
         with_pv=with_pv,
         checkpoint_interval=checkpoint_interval,
         resume=resume,
-        enable_profiling=False,
+        enable_profiling=enable_profiling,
         tmp_directory=tmp_directory,
+        platform_name=platform_name,
+        precision=precision,
     )

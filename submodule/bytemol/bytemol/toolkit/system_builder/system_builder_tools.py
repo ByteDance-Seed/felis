@@ -26,12 +26,12 @@ HW           1      1.008    0.0000  A   1.00000e-01  0.00000e+00
 OW           8      16.00    0.0000  A   3.15061e-01  6.36386e-01
 """
 
-alchem_water_atp = r"""
+opc3_atp = r"""
 [ atomtypes ]
-;https://github.com/gromacs/gromacs/blob/main/share/top/amber99sb.ff/ffnonbonded.itp
+;https://github.com/gromacs/gromacs/blob/main/share/top/amber19sb.ff/ffnonbonded.itp
 ;name  elem.num  mass  charge  ptype  sigma(nm)  epsilon(kJ/mol)
-OW_ALW       1      1.008    0.0000  A   1.00000e-01  0.00000e+00
-HW_ALW       8      16.00    0.0000  A   3.15061e-01  6.36386e-01
+HW_opc3  1         1.008    0.0000   A   0.000000000000   0.000000000000
+OW_opc3  8          16.0    0.0000   A   0.317427035094   0.683690704000
 """
 
 tip3p_itp = r"""
@@ -53,6 +53,25 @@ SOL        2
 3   1   2
 """
 
+opc3_itp = r"""
+;https://github.com/gromacs/gromacs/blob/main/share/top/amber19sb.ff/opc3.itp
+[ moleculetype ]
+; molname	nrexcl
+SOL		2
+[ atoms ]
+; id  at type     res nr  res name  at name  cg nr  charge    mass
+  1   OW_opc3     1       SOL       OW       1      -0.895170 16.00000
+  2   HW_opc3     1       SOL       HW1      1       0.447585  1.00800
+  3   HW_opc3     1       SOL       HW2      1       0.447585  1.00800
+[ settles ]
+; OW	funct	doh	dhh
+1       1       0.09788820 0.15985070
+[ exclusions ]
+1	2	3
+2	1	3
+3	1	2
+"""
+
 # https://github.com/openmm/openmmforcefields/blob/main/openmmforcefields/ffxml/amber/tip3p_standard.xml
 jctip3p_ions_atp = r"""
 [ atomtypes ]
@@ -72,13 +91,41 @@ jctip3p_ions_itp = r"""
 1     tip3pstdCl   1    CL     CL    1   -1.0
 """
 
+# https://github.com/openmm/openmmforcefields/blob/main/openmmforcefields/ffxml/amber/ions/ionslm_126_opc3.xml
+lmopt3_ions_atp = r"""
+[ atomtypes ]
+;name  elem.num  mass       charge  ptype  sigma(nm)    epsilon(kJ/mol)
+ opc3stdNa   11  22.989769  0.00    A      0.2617460433896317      0.1260287744
+ opc3stdCl   17  35.453200  0.00    A      0.4108824888063245      2.68724395648
+"""
+
+lmopt3_ions_itp = r"""
+[ moleculetype ]
+ NA   1
+[ atoms ]
+1     opc3stdNa   1    NA     NA    1   +1.0
+[ moleculetype ]
+ CL   1
+[ atoms ]
+1     opc3stdCl   1    CL     CL    1   -1.0
+"""
+
 
 class GMXError(Exception):
-    '''general gmx error exception'''
+    """Exception raised when a GROMACS command fails."""
 
 
 def gmx_process(arguments: str, user_input: str = ""):
-    ''' call gmx process '''
+    """Execute a GROMACS command via subprocess.
+
+    Args:
+        arguments: GROMACS command-line arguments (e.g., ``"solvate -cp in.gro -o out.gro"``).
+        user_input: Optional shell prefix prepended to the command
+            (e.g., ``"echo SOL |"`` to pipe input to gmx).
+
+    Raises:
+        GMXError: If the GROMACS process returns a non-zero exit code.
+    """
     assert isinstance(arguments, str) and arguments
     my_env = os.environ.copy()
     gmx_path = my_env.pop('GMX_PATH', 'gmx')
@@ -97,10 +144,16 @@ def gmx_process(arguments: str, user_input: str = ""):
 
 
 def create_gas_gro(atoms: ase.Atoms, gro_file: str, resname: str):
-    '''
-    Convert small molecule atom coordinates in the input xyz file to a gro file.
-    resname will be applied to all atoms.
-    '''
+    """Write an ASE Atoms object to a GROMACS gro file for a gas-phase molecule.
+
+    Sets a 20 Å cubic box with PBC and applies the same residue name to
+    all atoms.
+
+    Args:
+        atoms: ASE Atoms object with atomic positions.
+        gro_file: Output path for the gro file.
+        resname: Residue name applied to every atom (max 5 characters).
+    """
     atoms.set_pbc([True] * 3)
     atoms.set_cell([20] * 3)
     atoms.set_array('residuenames', np.asarray([resname] * atoms.positions.shape[0]))
@@ -108,6 +161,15 @@ def create_gas_gro(atoms: ase.Atoms, gro_file: str, resname: str):
 
 
 def mod_itp_moleculename_inplace(itp_file: str, new_molecule_name: str):
+    """Rename the moleculetype entry in an itp file in place.
+
+    Modifies the first non-comment line after ``[ moleculetype ]`` to use
+    *new_molecule_name*.
+
+    Args:
+        itp_file: Path to the itp file to modify.
+        new_molecule_name: New moleculetype name.
+    """
     with open(itp_file, 'r') as f_in:
         lines = f_in.readlines()
 
@@ -128,6 +190,16 @@ def mod_itp_moleculename_inplace(itp_file: str, new_molecule_name: str):
 
 
 def mod_itp_resname_inplace(itp_file: str, new_resname: str):
+    """Rename all residue names in an itp file in place.
+
+    Args:
+        itp_file: Path to the itp file to modify.
+        new_resname: New residue name (max 5 characters).
+
+    Raises:
+        AssertionError: If *new_resname* exceeds 5 characters or the itp contains
+            more than one moleculetype.
+    """
     assert len(new_resname) <= 5
     tfs = topparse.TopoFullSystem.from_file(itp_file)
     assert len(tfs.mol_topos) == 1
@@ -139,6 +211,19 @@ def mod_itp_resname_inplace(itp_file: str, new_resname: str):
 
 
 def mod_itp_atomtype_inplace(itp_file: str, new_atomtype_prefix: str):
+    """Prefix all atomtype names in an itp file in place.
+
+    Updates both the ``[ atoms ]`` section and the ``[ atomtypes ]`` section,
+    adding ``{prefix}_`` before each atomtype name to avoid naming clashes
+    between different molecules.
+
+    Args:
+        itp_file: Path to the itp file to modify.
+        new_atomtype_prefix: Prefix string prepended to each atomtype (e.g., ``"M00"``).
+
+    Raises:
+        AssertionError: If the itp contains more than one moleculetype.
+    """
     print(f"\nmod itp file {itp_file} atomtype prefix to {new_atomtype_prefix}\n")
     tfs = topparse.TopoFullSystem.from_file(itp_file)
     assert len(tfs.mol_topos) == 1
@@ -156,6 +241,18 @@ def mod_itp_atomtype_inplace(itp_file: str, new_atomtype_prefix: str):
 
 
 def get_prot_cofactor_molnames(top: str) -> tuple[list[str], list[str]]:
+    """Extract protein and cofactor moleculetype names from a topology file.
+
+    Classifies each molecule as protein or cofactor based on whether its first
+    atom's residue is in ``CURRENTLY_ACCEPTABLE_PROTEIN_RESIDUES``.
+
+    Args:
+        top: Path to a GROMACS topology file (.top).
+
+    Returns:
+        A tuple ``(protein_molnames, cofactor_molnames)`` where each element is
+        a list of unique moleculetype names.
+    """
     tfs = topparse.TopoFullSystem.from_file(top)
     protein_molnames = []
     cofactor_molnames = []
@@ -175,6 +272,20 @@ def get_prot_cofactor_molnames(top: str) -> tuple[list[str], list[str]]:
 
 def get_ligand_cofactor_molnames(itps: list[str],
                                  ligand_or_cofactor_identities: list[str] = None) -> tuple[list[str], list[str]]:
+    """Extract ligand and cofactor moleculetype names from itp files.
+
+    Args:
+        itps: Paths to itp files.  Each file must contain exactly one moleculetype.
+        ligand_or_cofactor_identities: Identity labels (``"LIG"`` or ``"COF"``)
+            for each itp file.  If ``None``, all molecules are treated as ligands.
+
+    Returns:
+        A tuple ``(ligand_molnames, cofactor_molnames)`` where each element is
+        a list of unique moleculetype names.
+
+    Raises:
+        AssertionError: If any itp file contains more than one moleculetype.
+    """
     ligand_molnames = []
     cofactor_molnames = []
     if ligand_or_cofactor_identities is None:
@@ -193,14 +304,21 @@ def get_ligand_cofactor_molnames(itps: list[str],
 
 
 def get_index_summary_file(top_path: str, out_json: str, molnames: dict[str, list[str]]):
-    """
-    input molnames: {
-        "protein" : [protein_molnames]
-        "cofactors" : [cofactor_molnames]
-        "ligands" : [ligand_molnames]
-    }
+    """Generate a JSON file mapping molecule categories to 0-based atom ID lists.
 
-    output json atom id is 0-based
+    Produces a JSON file with atom ID groupings for protein, protein backbone,
+    protein heavy atoms, cofactors, ligands, and other molecules.
+
+    Args:
+        top_path: Path to the system topology file (.top).
+        out_json: Output path for the JSON index file.
+        molnames: Dictionary with keys ``"protein"``, ``"cofactors"``, ``"ligands"``
+            mapping to lists of moleculetype names.  A moleculetype must not appear
+            in more than one category (duplicates within the same category are allowed).
+
+    Raises:
+        IOError: If a moleculetype appears in more than one category, or if an
+            atom mass is below 1.00 amu.
     """
     # input sanity check:
     molecule_types = set()
@@ -280,7 +398,17 @@ def get_index_summary_file(top_path: str, out_json: str, molnames: dict[str, lis
         json.dump(summary_info, f, indent=4)
 
 
-def read_gro_file(gro_path: str):
+def read_gro_file(gro_path: str) -> tuple[str, int, list[str], str]:
+    """Parse a GROMACS gro file into its components.
+
+    Args:
+        gro_path: Path to the gro file.
+
+    Returns:
+        A tuple ``(title, atom_count, atom_lines, box_dimension)`` where
+        *atom_count* is an int, *atom_lines* is a list of strings (one per
+        atom), and the other elements are strings.
+    """
 
     with open(gro_path, 'r') as f_in:
         lines = f_in.readlines()
@@ -293,7 +421,19 @@ def read_gro_file(gro_path: str):
 
 
 def combine_gro_lst(gros: list[str], combined_gro: str):
-    """only combine gro files, does not recalculate box dimensions"""
+    """Concatenate multiple gro files into one.
+
+    Combines atom entries from all input gro files, re-indexes atom serial
+    numbers, and uses the box dimensions from the first gro file without
+    recalculation.
+
+    Args:
+        gros: List of paths to gro files to combine.  Must contain at least one file.
+        combined_gro: Output path for the combined gro file.
+
+    Raises:
+        AssertionError: If *gros* is empty.
+    """
     assert gros and len(gros) >= 1
     if len(gros) == 1:
         shutil.copy(gros[0], combined_gro)
@@ -328,9 +468,20 @@ def combine_gro_lst(gros: list[str], combined_gro: str):
 
 
 def format_combined_gro(gro: str, top: str):
-    # inplace revision
-    # gro file created by combine_gro_lst has residue id messed up, fix it here
-    # also update resname based on top provided
+    """Fix residue IDs and names in a combined gro file based on topology.
+
+    After :func:`combine_gro_lst`, residue IDs may be inconsistent and residue
+    names may not match the topology.  This function rewrites the gro file in
+    place, correcting residue numbering and updating residue names from the
+    topology.
+
+    Args:
+        gro: Path to the combined gro file (modified in place).
+        top: Path to the corresponding topology file (.top).
+
+    Raises:
+        AssertionError: If either file does not exist.
+    """
     assert os.path.exists(gro)
     assert os.path.exists(top)
     tfs = topparse.TopoFullSystem.from_file(top)
@@ -388,8 +539,17 @@ def format_combined_gro(gro: str, top: str):
 
 
 def _from_itp_to_atpitp_files(itp_list: list[str]):
-    """read in FF generated itp files, convert to itp, atp separated files
-    itp_list: list of itp file names"""
+    """Convert itp files to separated itp + atp file pairs.
+
+    For each input itp file, writes a temporary file pair where the atomtypes
+    section is separated into a standalone .atp file.
+
+    Args:
+        itp_list: List of paths to itp files.
+
+    Returns:
+        A tuple ``(atp_files, itp_files)`` of temporary file paths.
+    """
     out_atps = []
     out_itps = []
     tmpdirname = tempfile.mkdtemp()
@@ -405,9 +565,21 @@ def _from_itp_to_atpitp_files(itp_list: list[str]):
 
 
 def _merge_atp_sections(topo_files: list[str]):
-    """
-    combine all topology files atom type section
-    different atp files can share same atom types
+    """Merge ``[ atomtypes ]`` sections from multiple topology files.
+
+    Collects all atomtype records across the given files.  Duplicate atomtype
+    names with identical parameters are allowed; duplicates with different
+    parameters raise an error.
+
+    Args:
+        topo_files: List of paths to topology files (.top or .itp).
+
+    Returns:
+        A list of strings representing the merged ``[ atomtypes ]`` section.
+
+    Raises:
+        IOError: If the same atomtype name has different parameters in different
+            files.
     """
     all_atomtype_records = dict()  # atomtype: atomtype line
     for p in topo_files:
@@ -432,6 +604,18 @@ def _merge_atp_sections(topo_files: list[str]):
 
 
 def _merge_itp_sections(itp_files_from_toparse: list[str]):
+    """Concatenate itp file contents (excluding atomtypes sections).
+
+    Args:
+        itp_files_from_toparse: List of paths to itp files that have already been
+            separated from their atomtypes sections.
+
+    Returns:
+        A list of stripped lines from all itp files.
+
+    Raises:
+        AssertionError: If any itp file still contains an ``[ atomtypes ]`` section.
+    """
     lines = []
     for itp in itp_files_from_toparse:
         with open(itp, 'r') as f:
@@ -442,7 +626,18 @@ def _merge_itp_sections(itp_files_from_toparse: list[str]):
 
 
 def _moltype_count_itp_files(itp_files):
-    """process itp_files and write lines of molecule type count for [system] section"""
+    """Generate ``[ molecules ]`` section lines from a list of itp files.
+
+    Consecutive duplicate itp paths are merged into a single entry with an
+    incremented count.
+
+    Args:
+        itp_files: List of itp file paths.  Duplicates must be consecutive.
+
+    Returns:
+        A list of strings in the format ``"MolName    count"``, or ``None`` if
+        *itp_files* is empty.
+    """
     if not itp_files:
         return
 
@@ -469,11 +664,26 @@ def create_combined_top(output_top: str,
                         itp_list: list[str] = None,
                         itp_identities: list[str] = None,
                         keep_tmp_files: bool = False):
-    '''*********************** adapted from atm repo main_catmols func *************************
-        combine topologies of molecules provided in prot_top and itp_list;
-        itp_identities: list of identities for each itp file in itp_list, ["COF" | "LIG"]
-        combine logic always follow LIG1, LIG2, protein_top(everything inside), COF1, COF2 ...
-    '''
+    """Combine protein and small-molecule topologies into a single system topology.
+
+    Merges the topology from a protein .top file and a list of small-molecule
+    .itp files.  The ``[ molecules ]`` section follows the order: ligands,
+    protein molecules, then cofactors.
+
+    Args:
+        output_top: Output path for the combined topology file (.top).
+        prot_top: Path to the protein topology file.  Optional if *itp_list* is
+            provided.
+        itp_list: List of paths to small-molecule itp files.  Optional if
+            *prot_top* is provided.
+        itp_identities: Identity labels (``"LIG"`` or ``"COF"``) for each itp
+            in *itp_list*.  Defaults to all ``"LIG"`` if not specified.
+        keep_tmp_files: If ``True``, intermediate temporary files are preserved.
+
+    Raises:
+        AssertionError: If both *prot_top* and *itp_list* are empty, or if
+            *itp_identities* length does not match *itp_list*.
+    """
 
     # input sanity check
     assert output_top.endswith(".top")
@@ -581,17 +791,46 @@ def create_combined_top(output_top: str,
 
     return
 
-
+# gromacs/share/gromacs/top/residuetypes.dat
 GMX_BUILT_IN_SOLVENT_RESNAMES = ["SOL", "WAT", "HOH", "OHH", "TIP", "T3P", "T4P", "T5P", "T3H"]
 
 
-def include_tip3p_in_top(top_path: str, num: int, output_top: str, keep_tmp_files: bool = False):
+def include_water_in_top(top_path: str,
+                         num: int,
+                         output_top: str,
+                         water_model: str = "tip3p",
+                         keep_tmp_files: bool = False):
     """
-    top_path: .top topology file that does not include waters
-    num: num of water molecules to be added to the system
-    add water into the system, add ions definition into the system
+    Add water molecules and ion definitions to a system topology.
+
+    The input topology must not already contain solvent molecules (checked by
+    moleculetype name ``"SOL"`` and residue types in ``GMX_BUILT_IN_SOLVENT_RESNAMES``).
+
+    Args:
+        top_path: Path to the input topology file (.top) without water.
+        num: Number of water molecules to add.  Must be a positive integer.
+        output_top: Output path for the topology with water included.
+        water_model: Water model to use — ``"tip3p"`` or ``"opc3"``.
+        keep_tmp_files: If ``True``, intermediate temporary files are preserved.
+
+    Raises:
+        AssertionError: If *num* is not a positive integer, the input topology
+            already contains solvent moleculetypes/residues.
+        RuntimeError: If *water_model* is not ``"tip3p"`` or ``"opc3"``.
     """
     assert isinstance(num, int) and num > 0
+
+    water_atp, water_itp = None, None
+    ions_atp, ions_itp = None, None
+
+    if water_model.lower() == "tip3p":
+        water_atp, water_itp = tip3p_atp, tip3p_itp
+        ions_atp, ions_itp = jctip3p_ions_atp, jctip3p_ions_itp
+    elif water_model.lower() == "opc3":
+        water_atp, water_itp = opc3_atp, opc3_itp
+        ions_atp, ions_itp = lmopt3_ions_atp, lmopt3_ions_itp
+    else:
+        raise RuntimeError(f"water_model {water_model} must be tip3p or opc3")
 
     lines = []
 
@@ -602,19 +841,19 @@ def include_tip3p_in_top(top_path: str, num: int, output_top: str, keep_tmp_file
     tmpdirname = tempfile.mkdtemp()
     tmp_files = []
 
-    tmp_tip3p = os.path.join(tmpdirname, "tip3p.itp")
-    with open(tmp_tip3p, "w") as f:
-        f.writelines(tip3p_atp + '\n')
-        f.writelines(tip3p_itp)
-    tmp_files.append(tmp_tip3p)
+    tmp_water = os.path.join(tmpdirname, "water.itp")
+    with open(tmp_water, "w") as f:
+        f.writelines(water_atp + '\n')
+        f.writelines(water_itp)
+    tmp_files.append(tmp_water)
 
     tmp_ion = os.path.join(tmpdirname, "ions.itp")
     with open(tmp_ion, "w") as f:
-        f.writelines(jctip3p_ions_atp + '\n')
-        f.writelines(jctip3p_ions_itp)
+        f.writelines(ions_atp + '\n')
+        f.writelines(ions_itp)
     tmp_files.append(tmp_ion)
 
-    topo_list = [top_path, tmp_tip3p, tmp_ion]
+    topo_list = [top_path, tmp_water, tmp_ion]
     atp_section = _merge_atp_sections(topo_list)
     if not keep_tmp_files:
         shutil.rmtree(tmpdirname)
@@ -626,10 +865,10 @@ def include_tip3p_in_top(top_path: str, num: int, output_top: str, keep_tmp_file
         lines.append(_itp)
 
     # include tip3p itp
-    lines.append(tip3p_itp)
+    lines.append(water_itp)
 
     # include ions itp
-    lines.append(jctip3p_ions_itp)
+    lines.append(ions_itp)
 
     # now write system info
     lines.append("[ system ]")
@@ -663,7 +902,15 @@ def include_tip3p_in_top(top_path: str, num: int, output_top: str, keep_tmp_file
     return
 
 
-def get_system_charge(top_file: str):
+def get_system_charge(top_file: str) -> float:
+    """Calculate the total net charge of the system from a topology file.
+
+    Args:
+        top_file: Path to a GROMACS topology file (.top).
+
+    Returns:
+        Total system charge as a float.
+    """
     tfs = topparse.TopoFullSystem.from_file(top_file)
     system_charge = 0.
     for i, molecule in enumerate(tfs.molecules):
@@ -675,10 +922,18 @@ def get_system_charge(top_file: str):
 
 
 def get_num_alchemwat(charge_needed: float, charge_range_per_alchem_water: tuple[float, float] = (-0.4, 0.6)) -> int:
-    """
-    charge_needed: total charge needed to neutralize the system
-    charge_range_per_alchem_water: molecular total charge range of alchemical water molecules
-    return num of alchemical water molecule num needed for current window
+    """Calculate the number of alchemical water molecules needed for charge neutralization.
+
+    Each alchemical water can offset a charge within *charge_range_per_alchem_water*.
+    For positive *charge_needed* the upper bound is used; for negative, the lower bound.
+
+    Args:
+        charge_needed: Total charge to be balanced (in electron units).
+        charge_range_per_alchem_water: Per-molecule charge offset range
+            ``(lower, upper)``.  Defaults to ``(-0.4, 0.6)``.
+
+    Returns:
+        Minimum number of alchemical water molecules required.
     """
     # one alchemical water molecule can help balance the charge ranges from [-0.4, 0.6]
     if charge_needed <= 0:
@@ -689,105 +944,3 @@ def get_num_alchemwat(charge_needed: float, charge_range_per_alchem_water: tuple
     num_alchem_water = charge_needed // charge_max_per_mol if np.isclose(
         charge_needed % charge_max_per_mol, 0.) else (charge_needed // charge_max_per_mol) + 1
     return int(num_alchem_water)
-
-
-def get_alchemwater_topparse_itp_str(charge_needed: float, num_alchem_water: int) -> str:
-    mol_charge = charge_needed / num_alchem_water
-    if mol_charge >= 0.:
-        positive_molcharge_shift = mol_charge
-        negative_molcharge_shift = 0.
-    else:
-        positive_molcharge_shift = 0.
-        negative_molcharge_shift = mol_charge / 2.0
-
-    itp_str = f"""
-;https://github.com/gromacs/gromacs/blob/main/share/top/amber99sb.ff/tip3p.itp
-[ moleculetype ]
-;mol.name  nr.excl
-ALW        2
-[ atoms ]
-;id  at.type  res.nr  res.name  at.name  cg.nr  charge    mass
-1    OW_ALW       1       ALW       ALO     1      {round(-0.834+positive_molcharge_shift, 5)}    16.00000
-2    HW_ALW       1       ALW       ALH     1      {round(0.417+negative_molcharge_shift, 5)}     1.00800
-3    HW_ALW       1       ALW       ALH     1      {round(0.417+negative_molcharge_shift, 5)}     1.00800
-[ settles ]
-; OW   funct   doh       dhh
-1      1       0.09572   0.15139
-[ exclusions ]
-1   2   3
-2   1   3
-3   1   2
-"""
-    return itp_str
-
-
-def include_alchemwater_in_top(top_path: str,
-                               num: int,
-                               alchem_water_topparse_itp: str,
-                               output_top: str,
-                               keep_tmp_files: bool = False):
-    """
-    top_path: .top topology file that does not include waters
-    num: num of water molecules to be added to the system
-    add water into the system, add ions definition into the system
-    """
-    assert isinstance(num, int) and num > 0
-
-    lines = []
-
-    # write atp to top file
-    tfs = topparse.TopoFullSystem.from_file(top_path)
-    lines.append(str(topparse.TopoDefaults(tfs.uuid)))
-
-    tmpdirname = tempfile.mkdtemp()
-    alw_itp_file = os.path.join(tmpdirname, "alw.itp")
-
-    with open(alw_itp_file, "w") as f:
-        f.writelines(alchem_water_atp + '\n')
-        f.writelines(alchem_water_topparse_itp)
-
-    topo_list = [top_path, alw_itp_file]
-    atp_section = _merge_atp_sections(topo_list)
-    if not keep_tmp_files:
-        shutil.rmtree(tmpdirname)
-    lines.extend(atp_section)
-
-    # write itp to top file
-    for i in range(len(tfs.molecules)):
-        _, _itp = tfs.str_mol_atp_itp(i)
-        lines.append(_itp)
-
-    # include alchemical water itp
-    lines.append(alchem_water_topparse_itp)
-
-    # now write system info
-    lines.append("[ system ]")
-    lines.append("system")
-    lines.append("[ molecules ]")
-    for i in range(len(tfs.molecules)):
-        topo_index = tfs.mol_to_topo_index[i]
-        molecule_type = tfs.molecules[i].name
-        assert molecule_type == tfs.mol_topos[topo_index].moleculetype.name
-        if molecule_type == "SOL":
-            prev_water_num = tfs.molecules[i].nr
-            assert num < (
-                prev_water_num
-            ) / 20, f"alchemical water num not being negligible in bulk water; currently we need {num} alchemical waters"
-            # now update water num; substitute $num water molecules to alchemical water molecules
-            tfs.molecules[i].nr -= num
-        lines.append(f"{molecule_type}    {tfs.molecules[i].nr}")
-
-    if num > 0:
-        lines.append(f"ALW    {num}")
-
-    save_dir = os.path.dirname(os.path.abspath(output_top))
-    os.makedirs(save_dir, exist_ok=True)
-    with open(output_top, "w") as fw:
-        for line in lines:
-            fw.write(line + "\n")
-
-    # to make better top format
-    tfs = topparse.TopoFullSystem.from_file(output_top)
-    tfs.write_top(output_top)
-
-    return

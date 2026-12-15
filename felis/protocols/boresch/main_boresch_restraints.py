@@ -20,7 +20,7 @@ BORESCH_CFG_JSON = "sys_boresch_cfg.json"
 
 
 def generate_boresch_restraints(kr: float, ka: float, kdih: float, lig_sdf: str, sys_top: str, trj_dcd: str,
-                                atom_ids_json: str, outdir: str) -> None:
+                                atom_ids_json: str, outdir: str, temperature_K: float = None) -> None:
     Path(outdir).mkdir(parents=True, exist_ok=True)
 
     ############################################
@@ -44,7 +44,7 @@ def generate_boresch_restraints(kr: float, ka: float, kdih: float, lig_sdf: str,
     # find the ideal geometries #
     #############################
 
-    T = GKIntegrator.targetT_K
+    T = GKIntegrator.targetT_K if temperature_K is None else float(temperature_K)
     raw = process_trajectory_and_get_raw_counts(sys_top, trj_dcd, p123, l123)
     histogram_result = filter_and_mask_and_get_and_plot_histogram(outdir, raw, nbins=20)
     ideal = find_ideal_geometry(histogram_result)

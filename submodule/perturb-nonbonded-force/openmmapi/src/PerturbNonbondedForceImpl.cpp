@@ -45,7 +45,7 @@ using namespace OpenMM;
 using namespace std;
 using namespace PerturbNonbondedPlugin;
 
-PerturbNonbondedForceImpl::PerturbNonbondedForceImpl(const PerturbNonbondedForce& owner) : owner(owner) {
+PerturbNonbondedForceImpl::PerturbNonbondedForceImpl(const PerturbNonbondedForce& owner) : owner(owner), activeBackend(owner.getBackend()) {
     forceGroup = owner.getForceGroup();
     recipForceGroup = owner.getReciprocalSpaceForceGroup();
     if (recipForceGroup < 0)
@@ -57,7 +57,9 @@ PerturbNonbondedForceImpl::~PerturbNonbondedForceImpl() {
 }
 
 void PerturbNonbondedForceImpl::initialize(ContextImpl& context) {
-    kernel = context.getPlatform().createKernel(CalcPerturbNonbondedForceKernel::Name(), context);
+    if (activeBackend == PerturbNonbondedForce::CuPO && context.getPlatform().getName() != "CUDA")
+        throw OpenMMException("PerturbNonbondedForce: CuPO backend requires the CUDA platform");
+    kernel = context.getPlatform().createKernel(getKernelNames()[0], context);
 
     // Check for errors in the specification of exceptions.
 
@@ -158,7 +160,8 @@ map<string, double> PerturbNonbondedForceImpl::getDefaultParameters() {
 }
 
 std::vector<std::string> PerturbNonbondedForceImpl::getKernelNames() {
-    return {CalcPerturbNonbondedForceKernel::Name()};
+    return {activeBackend == PerturbNonbondedForce::CuPO ?
+        CalcPerturbNonbondedForceKernel::CuPOName() : CalcPerturbNonbondedForceKernel::Name()};
 }
 
 class PerturbNonbondedForceImpl::ErrorFunction {
@@ -275,7 +278,10 @@ double PerturbNonbondedForceImpl::calcDispersionCorrection(const System& system,
 }
 
 void PerturbNonbondedForceImpl::updateParametersInContext(ContextImpl& context, int firstParticle, int lastParticle, int firstException, int lastException) {
+    if (owner.getBackend() != activeBackend)
+        throw OpenMMException("PerturbNonbondedForce: changing backend requires Context::reinitialize()");
     kernel.getAs<CalcPerturbNonbondedForceKernel>().copyParametersToContext(context, owner, firstParticle, lastParticle, firstException, lastException);
+    ++parameterUpdateVersion;
     context.systemChanged();
 }
 

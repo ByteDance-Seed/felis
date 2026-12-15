@@ -30,7 +30,7 @@ class LJCombinationRuleEnum(IntEnum):
     """
     # C6_C12_GEO_GEO = 1
     SIGMA_EPSILON = 2
-    # SIGMA_EPSILON_C6_C12_GEO_GEO = 3
+    SIGMA_EPSILON_C6_C12_GEO_GEO = 3
 
 
 class BondTypeEnum(IntEnum):

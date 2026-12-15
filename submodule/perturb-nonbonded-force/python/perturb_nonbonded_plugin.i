@@ -47,6 +47,9 @@ namespace PerturbNonbondedPlugin {
 
 class PerturbNonbondedForce : public OpenMM::Force {
 public:
+   enum Backend { OMM = 0, Legacy = OMM, CuPO = 1 };
+   Backend getBackend() const;
+   void setBackend(Backend backend);
    enum PerturbNonbondedMethod {
       NoCutoff =  0,
       CutoffNonPeriodic =  1,
@@ -183,6 +186,7 @@ public:
    void setReciprocalSpaceForceGroup(int group) ;
    bool getIncludeDirectSpace() const ;
    void setIncludeDirectSpace(bool include) ;
+   // Context is an input OpenMM object, not an OUTPUT scalar typemap.
    void updateParametersInContext(OpenMM::Context &context) ;
    virtual bool usesPeriodicBoundaryConditions() const ;
    bool getExceptionsUsePeriodicBoundaryConditions() const ;

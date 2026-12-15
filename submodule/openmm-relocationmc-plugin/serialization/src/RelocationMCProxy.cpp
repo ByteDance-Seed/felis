@@ -14,7 +14,7 @@ RelocationMCProxy::RelocationMCProxy() : SerializationProxy("RelocationMC") {
 
 void RelocationMCProxy::serialize(const void* object, SerializationNode& node) const {
     const RelocationMC& relocation = *reinterpret_cast<const RelocationMC*>(object);
-    node.setIntProperty("version", 4);
+    node.setIntProperty("version", 5);
     node.setIntProperty("protocolVersion", static_cast<int>(relocation.getProtocolVersion()));
     node.setIntProperty("forceGroup", relocation.getForceGroup());
     node.setStringProperty("name", relocation.getName());
@@ -26,6 +26,7 @@ void RelocationMCProxy::serialize(const void* object, SerializationNode& node) c
     node.setBoolProperty("orientationsEnabled", relocation.getOrientationsEnabled());
     node.setBoolProperty("useCavityBias", relocation.getUseCavityBias());
     node.setBoolProperty("useLegacyAsymmetricEnergies", relocation.getUseLegacyAsymmetricEnergies());
+    node.setBoolProperty("useOMMShadowContext", relocation.getUseOMMShadowContext());
     node.setBoolProperty("verbose", relocation.getVerbose());
     node.setStringProperty("logFileName", relocation.getLogFileName());
 
@@ -60,7 +61,7 @@ void RelocationMCProxy::serialize(const void* object, SerializationNode& node) c
 
 void* RelocationMCProxy::deserialize(const SerializationNode& node) const {
     const int version = node.getIntProperty("version");
-    if (version < 2 || version > 4)
+    if (version < 2 || version > 5)
         throw OpenMMException("Unsupported RelocationMC serialization version.");
 
     RelocationMC* relocation = new RelocationMC(node.getDoubleProperty("temperature"),
@@ -70,17 +71,18 @@ void* RelocationMCProxy::deserialize(const SerializationNode& node) const {
         relocation->setForceGroup(node.getIntProperty("forceGroup", 0));
         relocation->setName(node.getStringProperty("name", relocation->getName()));
         relocation->setRandomSeed(static_cast<uint64_t>(node.getLongProperty("randomSeed", 0)));
+        relocation->setOrientationsEnabled(node.getBoolProperty("orientationsEnabled", true));
+        relocation->setUseCavityBias(node.getBoolProperty("useCavityBias", true));
+        relocation->setUseLegacyAsymmetricEnergies(node.getBoolProperty("useLegacyAsymmetricEnergies", false));
+        relocation->setUseOMMShadowContext(version >= 5 ? node.getBoolProperty("useOMMShadowContext") : false);
+        relocation->setVerbose(node.getBoolProperty("verbose", false));
+        relocation->setLogFileName(node.getStringProperty("logFileName", ""));
         // Schema versions 2 and 3 predate an explicit protocol.  They always
-        // deserialize to the historical behavior rather than inheriting the
-        // current default from the installed plugin.
+        // deserialize to the historical behavior rather than inheriting a new
+        // default from the installed plugin.
         const int protocol = version >= 4 ? node.getIntProperty("protocolVersion") :
                 static_cast<int>(RelocationMC::Legacy);
         relocation->setProtocolVersion(static_cast<RelocationMC::ProtocolVersion>(protocol));
-        relocation->setOrientationsEnabled(node.getBoolProperty("orientationsEnabled", true));
-        relocation->setUseCavityBias(node.getBoolProperty("useCavityBias", protocol == RelocationMC::Legacy));
-        relocation->setUseLegacyAsymmetricEnergies(node.getBoolProperty("useLegacyAsymmetricEnergies", false));
-        relocation->setVerbose(node.getBoolProperty("verbose", false));
-        relocation->setLogFileName(node.getStringProperty("logFileName", ""));
 
         std::vector<int> ligandAtoms;
         for (const auto& atomNode : node.getChildNode("LigandAtoms").getChildren())

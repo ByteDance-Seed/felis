@@ -16,6 +16,7 @@ from felis.configs import GKFilename
 from felis.configs import GKIntegrator
 from felis.configs import GKOpenMM
 from felis.configs import GKPosres
+from felis.configs import GKRelocationMC
 from felis.configs import GlobalKeys
 
 # ---------------------------------------------------------------------------
@@ -42,27 +43,34 @@ def test_default_construction_values():
 
     # integrator defaults
     assert gk.integrator.name == "LangevinMiddleIntegrator"
-    assert gk.integrator.dt_ps == 0.002
-    assert gk.integrator.constraint_tol == 1e-8
+    assert gk.integrator.dt_ps == 0.004
+    assert gk.integrator.constraint_tol == 1e-6
     assert gk.integrator.friction_1_ps == 0.5
-    assert gk.integrator.nstep_per_snapshot == 500
-    assert gk.integrator.nsnapshots == 1
+    assert gk.integrator.nstep_per_snapshot == 125000
+    assert gk.integrator.nsnapshots == 10
     assert gk.integrator.targetT_K == 298.15
     assert gk.integrator.targetP_bar == 1.01325
-    assert gk.integrator.npt == 0
+    assert gk.integrator.npt == 1
     assert gk.integrator.npt_mc_freq == 25
-    assert gk.integrator.hmr is None
+    assert gk.integrator.hmr == 3.0
 
     # openmm defaults
     assert gk.openmm.platform == "CUDA"
     assert gk.openmm.precision == "mixed"
+    assert gk.openmm.perturb_nonbonded_backend == "omm"
+    assert gk.openmm.perturb_nonbonded_lrc is True
     assert gk.openmm.params_ecosystem == "gromacs"
     assert gk.openmm.checkpoint_interval == 125000
+    assert gk.openmm.exchange_interval == 100
 
     # posres defaults
     assert gk.posres.atoms is None
-    assert gk.posres.k_kcal == 25.0
+    assert gk.posres.k_kcal == 100.0
     assert gk.posres.tol_angstrom == 0.5
+
+    # relocation_mc defaults (False at low-level GlobalKeys so vanilla/EM stay valid)
+    assert gk.relocation_mc.enable is False
+    assert gk.relocation_mc.use_omm_shadow_context is False
 
     # boresch defaults
     assert gk.boresch.ligatoms is None
@@ -367,3 +375,41 @@ def test_relocation_mc_num_candidate_sites_is_direct_mtm_pool_size(tmp_path: Pat
     for flag in flags:
         gk.update_by_tkv(flag)
     assert gk.relocation_mc.num_candidate_sites == 16384
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"exclude_alchemical_water": False}, "exclude_alchemical_water"),
+        ({"orientations_enabled": False}, "orientations_enabled"),
+        ({"use_cavity_bias": True}, "use_cavity_bias"),
+    ],
+)
+def test_relocation_mc_rejects_settings_incompatible_with_fixed_mtm(overrides, message):
+    with pytest.raises(AssertionError, match=message):
+        GKRelocationMC(enable=True, **overrides)
+
+
+def test_abfe_relocation_mc_tkv_only_emits_supported_settings():
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    flags = ABFEInputConfig(rmc_enable=True).relocation_mc_tkv()
+
+    assert not any("orientations_enabled" in flag for flag in flags)
+    assert not any("use_cavity_bias" in flag for flag in flags)
+    assert not any("exclude_alchemical_water" in flag for flag in flags)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"rmc_exclude_alchemical_water": False}, "rmc_exclude_alchemical_water"),
+        ({"rmc_orientations_enabled": False}, "rmc_orientations_enabled"),
+        ({"rmc_use_cavity_bias": True}, "rmc_use_cavity_bias"),
+    ],
+)
+def test_abfe_relocation_mc_rejects_incompatible_legacy_settings(overrides, message):
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    with pytest.raises(AssertionError, match=message):
+        ABFEInputConfig(rmc_enable=True, **overrides).relocation_mc_tkv()

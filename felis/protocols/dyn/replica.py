@@ -12,6 +12,7 @@ from openmm.app import DCDFile, Topology
 
 from felis.configs.global_keys import GlobalKeys
 from felis.utils.omm.omm_system import get_initial_pos_pbc, get_integrator, get_system_topology
+from felis.utils.omm.omm_system import validate_relocation_mc_backend
 
 
 class Replica:
@@ -389,6 +390,8 @@ def get_list_of_replicas(gks: list[GlobalKeys]) -> list[Replica]:
     if not gks:
         return []
 
+    for gk in gks:
+        validate_relocation_mc_backend(gk, enable_perturb_nonbonded=True)
     n = len(gks)
 
     # Build ONE shared system/topology/integrator from the first GK.

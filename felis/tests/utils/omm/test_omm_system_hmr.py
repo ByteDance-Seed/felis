@@ -141,10 +141,15 @@ def test_zero_charge_change_skips_alchemical_water_selection(
     omm_system = _import_omm_system_or_skip()
 
     class FakePerturbNonbondedForce:
+        OMM = 0
+        CuPO = 1
         PME = 1
 
         def __init__(self):
             self.particles = []
+
+        def setBackend(self, backend):
+            self.backend = backend
 
         def addParticle(self, *parameters):
             self.particles.append(parameters)
@@ -157,6 +162,12 @@ def test_zero_charge_change_skips_alchemical_water_selection(
 
         def setCutoffDistance(self, _distance):
             pass
+
+        def setEwaldErrorTolerance(self, _tol):
+            pass
+
+        def setUseDispersionCorrection(self, enabled):
+            self.use_dispersion_correction = enabled
 
         def enableEnergyConstantCache(self, _enabled):
             pass
@@ -199,7 +210,7 @@ def test_zero_charge_change_skips_alchemical_water_selection(
         "lambdaB_vdw": [0.0],
         "rest2_scale": [1.0],
     }
-    perturb_force, _, _ = omm_system._make_perturb_nonbonded_force(
+    perturb_force, *_ = omm_system._make_perturb_nonbonded_force(
         nbforce=nbforce,
         natoms=4,
         alchem_atoms=[0],
@@ -232,7 +243,170 @@ def test_relocation_mc_disabled_does_not_add_force():
     omm_system._add_relocation_mc_force(NoForceSystem(), gk)
 
 
-def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
+@pytest.mark.parametrize(
+    ("ligand_atoms", "waters", "message"),
+    [
+        (None, [(1, 2, 3)], "no ligand atoms"),
+        ([], [(1, 2, 3)], "no ligand atoms"),
+        ([0], [], "no water molecules"),
+    ],
+)
+def test_relocation_mc_enabled_requires_ligand_and_water(ligand_atoms, waters, message):
+    from types import SimpleNamespace
+
+    omm_system = _import_omm_system_or_skip()
+    gk = SimpleNamespace(
+        relocation_mc=SimpleNamespace(enable=True),
+        openmm=SimpleNamespace(nonbonded_backend="openmm", perturb_nonbonded_backend="omm"),
+        ab=SimpleNamespace(ligatoms=ligand_atoms),
+        filename=SimpleNamespace(getListOfOHH=lambda: waters),
+    )
+
+    with pytest.raises(RuntimeError, match=message):
+        omm_system._add_relocation_mc_force(omm_system.System(), gk)
+
+
+@pytest.mark.parametrize(
+    ("ligand_charge", "perturbed_water_count"),
+    [
+        (0.0, 0),
+        (1.0, 2),
+        (-1.0, 3),
+    ],
+)
+def test_relocation_mc_excludes_waters_with_perturbed_charges(
+    ligand_charge,
+    perturbed_water_count,
+):
+    omm_system = _import_omm_system_or_skip()
+    waters = [
+        (1, 2, 3),
+        (4, 5, 6),
+        (7, 8, 9),
+        (10, 11, 12),
+    ]
+    perturbed_waters = waters[-perturbed_water_count:] if perturbed_water_count else []
+    oxygen_atoms = {water[0] for water in waters}
+    perturbed_oxygen_atoms = {water[0] for water in perturbed_waters}
+
+    class FakePerturbForce:
+
+        def getParticleParameters(self, atom):
+            if atom == 0:
+                return ligand_charge, 0.3, 0.1, 0.0, 0.3, 0.1, True, False
+            charge_a = -0.8 if atom in oxygen_atoms else 0.4
+            charge_b = charge_a + 0.1 if atom in perturbed_oxygen_atoms else charge_a
+            return charge_a, 0.3, 0.1, charge_b, 0.3, 0.1, False, False
+
+    excluded_atoms = omm_system._get_relocationmc_alchemical_water_atoms(
+        FakePerturbForce(),
+        waters,
+    )
+
+    assert excluded_atoms == {
+        atom for water in perturbed_waters for atom in water
+    }
+
+
+@pytest.mark.parametrize("ligand_charge", [1.0, -1.0])
+def test_relocation_mc_exclusions_match_built_perturb_force(monkeypatch, ligand_charge):
+    omm_system = _import_omm_system_or_skip()
+
+    class FakePerturbNonbondedForce:
+        OMM = 0
+        CuPO = 1
+        PME = 1
+
+        def __init__(self):
+            self.particles = []
+
+        def setBackend(self, backend):
+            self.backend = backend
+
+        def addParticle(self, *parameters):
+            self.particles.append(parameters)
+
+        def getParticleParameters(self, atom):
+            return self.particles[atom]
+
+        def setSoftcoreAlpha(self, _value):
+            pass
+
+        def setNonbondedMethod(self, _method):
+            pass
+
+        def setCutoffDistance(self, _distance):
+            pass
+
+        def setEwaldErrorTolerance(self, _tol):
+            pass
+
+        def setUseDispersionCorrection(self, enabled):
+            self.use_dispersion_correction = enabled
+
+        def enableEnergyConstantCache(self, _enabled):
+            pass
+
+        def setLambdaSchedules(self, *_schedules):
+            pass
+
+        def addGlobalParameter(self, _name, _value):
+            pass
+
+        def addException(self, *_parameters):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "PerturbNonbondedPlugin",
+        types.SimpleNamespace(PerturbNonbondedForce=FakePerturbNonbondedForce),
+    )
+
+    waters = [(1, 2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12)]
+    nbforce = omm_system.NonbondedForce()
+    charges = [ligand_charge] + [-0.8, 0.4, 0.4] * len(waters)
+    for charge in charges:
+        nbforce.addParticle(
+            charge * omm_system.unit.elementary_charge,
+            0.3 * omm_system.unit.nanometer,
+            0.1 * omm_system.unit.kilojoule_per_mole,
+        )
+
+    schedules = {
+        "lambdaA_charge": [1.0, 0.0],
+        "lambdaB_charge": [0.0, 1.0],
+        "lambdaC_charge": [0.0, 0.0],
+        "lambdaA_vdw": [1.0, 0.0],
+        "lambdaB_vdw": [0.0, 1.0],
+        "rest2_scale": [1.0, 1.0],
+    }
+    perturb_force, *_ = omm_system._make_perturb_nonbonded_force(
+        nbforce=nbforce,
+        natoms=len(charges),
+        alchem_atoms=[0],
+        lambda_schedules=schedules,
+        lambda_index=0,
+        OHH_list=waters,
+        enable_alchem_water=True,
+    )
+
+    expected = set()
+    for water in waters:
+        if any(
+            perturb_force.getParticleParameters(atom)[0]
+            != perturb_force.getParticleParameters(atom)[3]
+            for atom in water
+        ):
+            expected.update(water)
+
+    assert omm_system._get_relocationmc_alchemical_water_atoms(
+        perturb_force,
+        waters,
+    ) == expected
+
+
+@pytest.mark.parametrize("hmr", [None, 3.0])
+def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch, hmr):
     import sys
     from types import ModuleType
     from types import SimpleNamespace
@@ -285,12 +459,17 @@ def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
 
     class FakePerturbForce:
 
+        def getBackend(self):
+            return 0
+
         def getParticleParameters(self, _atom):
             return 0.0, 0.3, 0.1
 
     perturb_force = FakePerturbForce()
 
     class FakePerturbNonbondedForce:
+        OMM = 0
+        CuPO = 1
 
         @staticmethod
         def isinstance(force):
@@ -320,6 +499,10 @@ def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
         def getForces(self):
             return [perturb_force]
 
+        def getParticleMass(self, atom):
+            masses = [12.0, 16.0, 1.008, 1.008, 1.008 if hmr is None else hmr]
+            return FakeQuantity(masses[atom])
+
         def addForce(self, force):
             self.added_forces.append(force)
 
@@ -336,15 +519,17 @@ def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
             exclude_alchemical_water=True,
             verbose_log=None,
         ),
-        ab=SimpleNamespace(ligatoms=[0]),
+        openmm=SimpleNamespace(nonbonded_backend="openmm", perturb_nonbonded_backend="omm"),
+        ab=SimpleNamespace(ligatoms=[0, 4]),
         filename=SimpleNamespace(getListOfOHH=lambda: [[1, 2, 3]]),
-        integrator=SimpleNamespace(targetT_K=300.0),
+        integrator=SimpleNamespace(targetT_K=300.0, hmr=hmr),
     )
     positions = FakeQuantity([
         [0.0, 0.0, 0.0],
         [0.1, 0.1, 0.1],
         [0.2, 0.1, 0.1],
         [0.1, 0.2, 0.1],
+        [0.05, 0.0, 0.0],
     ])
     box = FakeQuantity([
         [2.0, 0.0, 0.0],
@@ -352,17 +537,17 @@ def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
         [0.0, 0.0, 2.0],
     ])
     monkeypatch.setattr(omm_system, "get_initial_pos_pbc", lambda _gk: (positions, box))
-    monkeypatch.setattr(omm_system, "_get_relocationmc_ligand_heavy_atoms", lambda _system, _atoms: [0])
     monkeypatch.setattr(
         omm_system,
         "_get_relocationmc_alchemical_water_atoms",
-        lambda _force, _ligand_atoms, _waters: set(),
+        lambda _force, _waters: set(),
     )
 
     system = FakeSystem()
     omm_system._add_relocation_mc_force(system, gk)
 
     assert calls[0] == ("construct", 300.0, 0.5, 123, 8192)
+    assert ("setLigandAtoms", [0]) in calls
     protocol_calls = [
         call for call in calls
         if call[0] in {
@@ -380,3 +565,40 @@ def test_relocation_mc_uses_fixed_mtm_protocol(monkeypatch):
     ]
     assert len(system.added_forces) == 1
     assert isinstance(system.added_forces[0], FakeRelocationMC)
+
+
+@pytest.mark.parametrize(
+    ("hydrogen_mass_amu", "masses"),
+    [
+        (None, [1.00794, 1.008, 12.0, 16.0, 0.0]),
+        (1.5, [1.008, 1.5, 12.0, 16.0, 0.0]),
+        (3.0, [1.008, 3.0, 12.0, 16.0, 0.0]),
+        (4.0, [1.008, 4.0, 12.0, 16.0, 0.0]),
+    ],
+)
+def test_relocation_mc_ligand_heavy_atoms_exclude_hydrogen(hydrogen_mass_amu, masses):
+    omm_system = _import_omm_system_or_skip()
+    system = omm_system.System()
+    for mass in masses:
+        system.addParticle(mass * omm_system.unit.amu)
+
+    atoms = omm_system._get_relocationmc_ligand_heavy_atoms(
+        system, [3, 1, 0, 2, 4], hydrogen_mass_amu=hydrogen_mass_amu
+    )
+
+    assert atoms == [3, 2]
+
+
+@pytest.mark.parametrize("hydrogen_mass_amu", [None, 3.0])
+def test_relocation_mc_ligand_heavy_atoms_fall_back_when_none_found(hydrogen_mass_amu):
+    omm_system = _import_omm_system_or_skip()
+    system = omm_system.System()
+    mass = 1.008 if hydrogen_mass_amu is None else hydrogen_mass_amu
+    for _ in range(2):
+        system.addParticle(mass * omm_system.unit.amu)
+
+    atoms = omm_system._get_relocationmc_ligand_heavy_atoms(
+        system, [1, 0], hydrogen_mass_amu=hydrogen_mass_amu
+    )
+
+    assert atoms == [1, 0]
