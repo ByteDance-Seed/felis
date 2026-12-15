@@ -14,6 +14,7 @@ from felis.configs import GlobalKeys
 from felis.configs import IntegratorNameOption
 from felis.configs import MinimizeRelaxOption
 from felis.external.mda_tools import get_trj_nsnapshots
+from felis.protocols.dyn.vanilla_identity import check_vanilla_identity
 from felis.utils.omm.omm_reporter import MinimizerReporter
 from felis.utils.omm.omm_system import get_simulation
 from felis.utils.omm.omm_system import write_pdb
@@ -117,6 +118,7 @@ def mainfunc(gk: GlobalKeys):
         write_pdb(osim.topology, newpos, newpbc, newpdb)
         return
 
+    check_vanilla_identity(gk, osim, dir_trj, filename_stem)
     logger.info(f"Plan to sample {ndump} iterations")
     append_dcd: bool = False
     if Path(newdcd).exists() and Path(newchk).exists():

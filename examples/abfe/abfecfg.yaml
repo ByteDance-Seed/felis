@@ -5,6 +5,9 @@ itpfile: input/ejm_31.itp
 stages: ["all"]
 outdir: tyk2_example
 
+# Use opc3 only with a compatible input protein topology, such as FF15IPQ.
+water_model: tip3p
+
 # ABFE v2 production defaults: 5 ns per replica for both legs.
 md_integrator_hmr: 1.5
 md_integrator_dt_ps: 0.004
@@ -30,4 +33,3 @@ rmc_sphere_radius_offset_nm: 0.3
 # Alternatively, set an explicit radius and omit the derived-radius controls:
 # rmc_sphere_radius_nm: 1.2
 rmc_random_seed: 20260829
-rmc_exclude_alchemical_water: true

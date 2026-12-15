@@ -118,6 +118,7 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
             "--tkv",
         ]
         cmd.extend(self._base_tkv(nsnapshots=acfg.md_boresch_nsnapshots * 4))
+        cmd.extend(acfg.backend_tkv())
         cmd.extend(["--rextkv", "f:integrator.targetT_K:298.15"])
 
         cuda_device_ids = get_visible_cuda_devices()
@@ -156,6 +157,7 @@ class ABStageExecution_boresch_npt_v2(ABStageExecutionBase):
             "--tkv",
         ]
         cmd.extend(self._base_tkv(nsnapshots=acfg.md_boresch_nsnapshots))
+        cmd.extend(acfg.backend_tkv())
         cmd.extend(["--rextkv"])
         cmd.extend(["f:integrator.targetT_K:298.15"] * n_states)
 

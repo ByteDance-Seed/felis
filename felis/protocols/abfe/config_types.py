@@ -101,6 +101,14 @@ class ABStageExecutionBase:
 
 @dataclass
 class ABFEInputConfig:
+    # Backend settings apply to protein-leg (sysB) HREMD/optimization and Boresch
+    # NPT sampling, not ordinary preparation/minimization. Solvent-leg (sysA)
+    # HREMD retains the OMM backend because small solvent boxes can violate
+    # CuPO's minimum cell-list size.
+    perturb_nonbonded_backend: str = "omm"
+    perturb_nonbonded_lrc: bool = True
+    dynamics_backend: str = "openmm"
+    rmc_use_omm_shadow_context: bool = False
     progro: str = None
     protop: str = None
     cofsdfs: list[str] = None
@@ -113,6 +121,7 @@ class ABFEInputConfig:
     wat_lam_json: str = None
     pro_lam_json: str = None
     pro_ionic_strength: float = 0.0
+    water_model: str = "tip3p"
     md_checkpoint_interval: int = 125000
     md_sol_nsnapshots: int = 10
     md_pro_nsnapshots: int = 10
@@ -145,9 +154,9 @@ class ABFEInputConfig:
     rmc_sphere_radius_scale: float = 0.5
     rmc_sphere_radius_nm: float = None
     rmc_random_seed: int = 20260829
-    # Retained to parse existing configs; fixed MTM setup ignores both fields.
+    # Retained to parse existing configs; fixed MTM setup validates these fields.
     rmc_orientations_enabled: bool = True
-    rmc_use_cavity_bias: bool = True
+    rmc_use_cavity_bias: bool = False
     rmc_exclude_alchemical_water: bool = True
 
 
@@ -168,30 +177,61 @@ class ABFEInputConfig:
     def dt_tkv(self) -> str:
         return f"f:integrator.dt_ps:{self.md_integrator_dt_ps}"
 
+    def validate_backend_settings(self) -> None:
+        if self.perturb_nonbonded_backend not in ("omm", "cupo"):
+            raise ValueError("perturb_nonbonded_backend must be 'omm' or 'cupo'")
+        if self.dynamics_backend not in ("openmm", "nvidia"):
+            raise ValueError("dynamics_backend must be 'openmm' or 'nvidia'")
+        for key in ("perturb_nonbonded_lrc", "rmc_enable", "rmc_use_omm_shadow_context"):
+            if type(getattr(self, key)) is not bool:
+                raise ValueError(f"{key} must be a boolean")
+        if self.rmc_use_omm_shadow_context and (not self.rmc_enable or self.perturb_nonbonded_backend != "cupo"):
+            raise ValueError("rmc_use_omm_shadow_context requires rmc_enable and the cupo backend")
+        if self.rmc_enable and self.perturb_nonbonded_backend == "cupo" and not self.rmc_use_omm_shadow_context:
+            raise ValueError("CuPO with RMC requires explicit rmc_use_omm_shadow_context=true")
+
+    def backend_tkv(self, *, perturb_nonbonded_backend: str | None = None) -> list[str]:
+        """Arguments for Perturb sampling stages (before --rextkv)."""
+        self.validate_backend_settings()
+        backend = self.perturb_nonbonded_backend if perturb_nonbonded_backend is None else perturb_nonbonded_backend
+        if backend not in ("omm", "cupo"):
+            raise ValueError("perturb_nonbonded_backend must be 'omm' or 'cupo'")
+        return [
+            "s:openmm.nonbonded_backend:openmm",
+            f"s:openmm.perturb_nonbonded_backend:{backend}",
+            f"b:openmm.perturb_nonbonded_lrc:{str(self.perturb_nonbonded_lrc).lower()}",
+            f"s:openmm.dynamics_backend:{self.dynamics_backend}",
+            "s:openmm.platform:CUDA",
+            "s:openmm.precision:mixed",
+        ]
+
     def relocation_mc_tkv(self) -> list[str]:
         """Return tkv flags configuring RelocationMC for the protein leg (sysB).
 
         Returns an empty list when RelocationMC is disabled so the sysA leg and
         default runs are unaffected.
         """
+        self.validate_backend_settings()
         if not self.rmc_enable:
             return []
+        assert self.rmc_orientations_enabled, "rmc_orientations_enabled must be true for MTM"
+        assert not self.rmc_use_cavity_bias, "rmc_use_cavity_bias must be false for MTM"
+        assert self.rmc_exclude_alchemical_water, "rmc_exclude_alchemical_water must be true"
         flags = [
             "i:relocation_mc.enable:1",
+            f"b:relocation_mc.use_omm_shadow_context:{str(self.rmc_use_omm_shadow_context).lower()}",
             f"i:relocation_mc.exchange_frequency:{int(self.rmc_exchange_frequency)}",
             f"i:relocation_mc.num_candidate_sites:{int(self.rmc_num_candidate_sites)}",
             f"f:relocation_mc.sphere_radius_offset_nm:{float(self.rmc_sphere_radius_offset_nm)}",
             f"f:relocation_mc.sphere_radius_scale:{float(self.rmc_sphere_radius_scale)}",
             f"i:relocation_mc.random_seed:{int(self.rmc_random_seed)}",
-            f"i:relocation_mc.orientations_enabled:{int(bool(self.rmc_orientations_enabled))}",
-            f"i:relocation_mc.use_cavity_bias:{int(bool(self.rmc_use_cavity_bias))}",
-            f"i:relocation_mc.exclude_alchemical_water:{int(bool(self.rmc_exclude_alchemical_water))}",
         ]
         if self.rmc_sphere_radius_nm is not None:
             flags.append(f"f:relocation_mc.sphere_radius_nm:{float(self.rmc_sphere_radius_nm)}")
         return flags
 
     def check(self):
+        self.validate_backend_settings()
 
         def _make_abs(x):
             if x is None:
@@ -212,6 +252,13 @@ class ABFEInputConfig:
         self.wat_lam_json = _make_abs(self.wat_lam_json)
         self.pro_lam_json = _make_abs(self.pro_lam_json)
         self.outdir = _make_abs(self.outdir)
+        if not isinstance(self.water_model, str):
+            raise ValueError("water_model must be a string")
+        self.water_model = self.water_model.strip().lower()
+        if self.water_model not in ("tip3p", "opc3"):
+            raise ValueError(
+                f"water_model must be one of ('tip3p', 'opc3'); got {self.water_model!r}"
+            )
         if self.outdir is None:
             user_home_dir = str(Path.home())
             self.outdir = tempfile.mkdtemp(dir=user_home_dir)

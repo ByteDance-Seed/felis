@@ -16,7 +16,6 @@ import json
 import logging
 import os
 import queue as queue_module
-import re
 import sqlite3
 import struct
 import time
@@ -24,6 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import openmm as mm
@@ -234,13 +234,38 @@ def _serialize_openmm_object(value) -> str:
         )
 
 
+def _normalize_integrator_xml(serialized: str) -> str:
+    """Normalize only audited initialization seeds, never checkpoint state.
+
+    Unknown types/serialization versions are deliberately byte-sensitive.
+    Only the root attribute for the named integrator is omitted; child RNG
+    state, other seed attributes, and every physical setting remain identity.
+    """
+    if "<!DOCTYPE" in serialized.upper() or "<!ENTITY" in serialized.upper():
+        raise ValueError("Integrator identity XML must not contain DTDs/entities")
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    try:
+        root = ET.fromstring(serialized, parser=parser)
+    except ET.ParseError as exc:
+        raise ValueError("Invalid integrator identity XML") from exc
+    seed_attribute = {
+        ("LangevinMiddleIntegrator", "1"): "randomSeed",
+        ("NvLangevinMiddleIntegrator", "1"): "randomNumberSeed",
+    }.get((root.get("type"), root.get("version")))
+    if root.tag != "Integrator" or seed_attribute is None:
+        return serialized
+    # Canonical XML handles attribute order, quotes, escaping and empty tags.
+    # Preserve comments and whitespace rather than silently discard fields.
+    root.attrib.pop(seed_attribute, None)
+    return ET.canonicalize(ET.tostring(root, encoding="unicode"), with_comments=True)
+
+
 def _integrator_identity(value) -> str:
-    """Hash restart-relevant integrator configuration, excluding initial RNG seed."""
+    """Hash restart configuration using the format-3 normalization policy."""
     serialized = _serialize_openmm_object(value)
-    # OpenMM checkpoints restore integrator/RNG state. The config default seed
-    # is regenerated when a CLI process restarts, so it is intentionally not
-    # part of run identity.
-    serialized = re.sub(r' randomSeed="[^"]*"', "", serialized)
+    # Non-OpenMM test doubles serialize as JSON, not XML.
+    if isinstance(value, mm.Integrator) or serialized.lstrip().startswith("<"):
+        serialized = _normalize_integrator_xml(serialized)
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
@@ -350,7 +375,7 @@ def _build_run_manifest(
             )
 
     return {
-        "format": 2,
+        "format": 3,
         "n_replicas": len(replicas),
         "shared": shared,
         "replicas": [
@@ -472,6 +497,13 @@ def _prepare_run_manifest(
             stored_manifest = json.loads(stored_json)
         except (TypeError, json.JSONDecodeError):
             stored_manifest = None
+        if isinstance(stored_manifest, dict) and stored_manifest.get("format") != manifest.get("format"):
+            raise RuntimeError(
+                "Cannot resume HREMD: incompatible run identity format. "
+                f"Stored={stored_manifest.get('format')}, requested={manifest.get('format')}. "
+                "Legacy identities are not migrated automatically. Continue the old run "
+                "with its original FELIS version, or use a new task directory."
+            )
         differences = _manifest_diff_summary(stored_manifest, manifest)
         raise RuntimeError(
             "Cannot resume HREMD: run identity does not match records.sqlite. "

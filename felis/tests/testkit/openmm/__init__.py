@@ -6,8 +6,19 @@ import importlib.metadata
 __version__ = importlib.metadata.version("openmm")
 
 from .force import (CMMotionRemover, CustomBondForce, CustomCompoundBondForce, CustomExternalForce,
-                    CustomNonbondedForce, CustomTorsionForce, Force, MonteCarloBarostat, NonbondedForce, PeriodicTorsionForce)
+                    CustomNonbondedForce, CustomTorsionForce, Discrete1DFunction, Force, MonteCarloBarostat,
+                    NonbondedForce, PeriodicTorsionForce)
 from .integrator import BrownianIntegrator, CustomIntegrator, Integrator, LangevinMiddleIntegrator
+
+
+class Vec3(tuple):
+
+    def __new__(cls, x, y, z):
+        return super().__new__(cls, (x, y, z))
+
+    x = property(lambda self: self[0])
+    y = property(lambda self: self[1])
+    z = property(lambda self: self[2])
 
 
 class Context:
@@ -66,12 +77,6 @@ class Platform:
         return cls()
 
 
-class Vec3(tuple):
-
-    def __new__(cls, x, y, z):
-        return super().__new__(cls, (x, y, z))
-
-
 class State:
 
     def getPositions(self):
@@ -88,3 +93,7 @@ class MinimizationReporter:
 
     def report(self, iteration, x, grad, args):
         raise NotImplementedError
+
+
+# Test-only definition serialization, never a fallback for production OpenMM.
+from .serialization import XmlSerializer

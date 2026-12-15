@@ -34,23 +34,23 @@ Felis (Free Energy of Ligand-protein InteractionS) is a source-available toolkit
 ## Getting started
 ### Prerequisites
 * Python version >= 3.11, < 3.13
-* CUDA Toolkit >= 12.2
-* OpenMM >= 8.5, < 8.6
+* CUDA Toolkit >= 12.2 (`>= 13.1` when building the optional CuPO backend)
+* OpenMM >= 8.3
 * CMake, a C++ compiler, SWIG, and NVIDIA `nvcc`
 
 ### Release compatibility
 
 | Component | Version |
 | --- | --- |
-| FELIS | 0.2.0 |
-| PerturbNonbondedPlugin | 0.1.0 |
-| RelocationMCPlugin | 0.1.0 |
-| OpenMM | >= 8.5, < 8.6 |
-| CUDA Toolkit | >= 12.2 |
+| FELIS | 0.3.0rc0 |
+| PerturbNonbondedPlugin | 0.2.0 |
+| RelocationMCPlugin | 0.2.0 |
+| OpenMM | >= 8.3 |
+| CUDA Toolkit | >= 12.2 (`>= 13.1` for optional CuPO) |
 
-The native plugins use OpenMM CUDA implementation APIs, so the OpenMM minor
-version is intentionally constrained. This release was validated with OpenMM
-8.5 and CUDA Toolkit 12.2 on NVIDIA L20 GPUs.
+The native plugins use OpenMM CUDA implementation APIs and must be compiled
+against the installed OpenMM version. This release was validated with OpenMM
+8.4/8.5 and CUDA Toolkit 12.2/13.1 on NVIDIA GPUs.
 
 ### Dependencies
 
@@ -59,7 +59,7 @@ version is intentionally constrained. This release was validated with OpenMM
 You can install OpenMM using `conda`:
 
 ```bash
-conda install -c conda-forge "openmm=8.5" "cuda-version=12.2"
+conda install -c conda-forge "openmm>=8.3" "cuda-version=12.2"
 ```
 
 **Custom OpenMM plugins**
@@ -108,8 +108,19 @@ Both builds require CUDA and write native libraries into
 `$CONDA_PREFIX/lib/plugins`. Their installers fail early if `nvcc`, OpenMMCUDA,
 or the required PerturbNonbonded headers and libraries are unavailable. In a
 driverless build image, replace `--cuda-tests on` with `--cuda-tests auto`; CUDA
-compilation remains mandatory. Run either installer with `--help` for all build
+compilation remains mandatory. To compile `PerturbNonbondedPlugin` with the
+optional CuPO backend alongside the default OMM backend, pass
+`--enable-cupo --cupo-runtime-dir <path>` (requires CUDA Toolkit `>= 13.1` and
+a compatible CuPO runtime). Run either installer with `--help` for all build
 and installation options.
+
+For optional backend configuration (CuPO Perturb HREMD, native CuPO vanilla MD,
+NVIDIA dynamics, and RelocationMC OMM shadow mode), see the guides under
+[`docs/`](docs/):
+- [ABFE CuPO backend options](docs/abfe_cupo_backend.md)
+- [CuPO PerturbNonbonded HREMD](docs/cupo_perturb_hremd.md)
+- [Native CuPO vanilla MD](docs/cupo_native_vanilla.md)
+- [RelocationMC backends and OMM shadow mode](docs/relocation_mc_backends.md)
 
 **Gromacs**
 

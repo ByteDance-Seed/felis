@@ -6,15 +6,16 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Optional
+from typing import cast, Optional
 
 from openmm import BrownianIntegrator
 from openmm import CMMotionRemover
-from openmm import CustomTorsionForce
 from openmm import CustomBondForce
 from openmm import CustomCompoundBondForce
 from openmm import CustomExternalForce
 from openmm import CustomNonbondedForce
+from openmm import CustomTorsionForce
+from openmm import Discrete1DFunction
 from openmm import Force
 from openmm import Integrator
 from openmm import LangevinMiddleIntegrator
@@ -298,7 +299,7 @@ def _modify_torsion_force_by_vlambda(osys: System, gk: GlobalKeys):
         logger.info(f"Torsion vlam {vlam} not changed")
 
 
-def _add_alchem_torsion_force(osys: System, gk: GlobalKeys):
+def _add_alchem_torsion_force(osys: System, gk: GlobalKeys) -> set[int]:
     torsforce: PeriodicTorsionForce = get_force_from_system_by_name(osys, "PeriodicTorsionForce")
     energy_expression = "torsionLambda * k * (1 + cos(n * theta - phase));"
     alchem_torsion_force = CustomTorsionForce(energy_expression)
@@ -307,22 +308,29 @@ def _add_alchem_torsion_force(osys: System, gk: GlobalKeys):
     alchem_torsion_force.addPerTorsionParameter("n")
     alchem_torsion_force.addPerTorsionParameter("phase")
 
+    hot_atoms: set[int] = set()
     if torsforce is None:
-        return
+        return hot_atoms
     tors_changed = False
     ntors = torsforce.getNumTorsions()
     if gk.ab.ligatoms:
         n_previous_atoms = gk.ab.ligatoms[0]
         mol = Molecule(gk.filename.monomer)
         mg = MoleculeGraph(mol)
-        linear_propers = mg.get_linear_propers()
+        bond_set = set()
+        # bytemol annotates fixed tuples of length one, but returns pairs/quartets.
+        for a1, a2 in cast(list[tuple[int, int]], mg.get_bonds()):
+            u, v = a1 + n_previous_atoms, a2 + n_previous_atoms
+            bond_set.add((u, v))
+            bond_set.add((v, u))
+        linear_propers = cast(list[tuple[int, int, int, int]], mg.get_linear_propers())
         linear_set = set()
         for tf in linear_propers:
             p1, p2, p3, p4 = tf
             p2, p3 = p2 + n_previous_atoms, p3 + n_previous_atoms
             linear_set.add((p2, p3))
             linear_set.add((p3, p2))
-        tfp = mg.get_tfd_propers()  # torsion finger print 0-based index
+        tfp = cast(list[tuple[int, int, int, int]], mg.get_tfd_propers())  # TFD 0-based indices
         # tfp = mg.get_rotatable_propers()
         p2p3_set = set()
         for tf in tfp:
@@ -332,19 +340,25 @@ def _add_alchem_torsion_force(osys: System, gk: GlobalKeys):
             p2p3_set.add((p3, p2))
         for idx in range(ntors):
             p1, p2, p3, p4, nperiod, phase, k = torsforce.getTorsionParameters(idx)
-            if ((p2, p3) in p2p3_set and (p2, p3) not in linear_set) or ((p3, p2) in p2p3_set and
-                                                                         (p3, p2) not in linear_set):
+            is_tfd_center = ((p2, p3) in p2p3_set and (p2, p3) not in linear_set) or (
+                (p3, p2) in p2p3_set and (p3, p2) not in linear_set
+            )
+            # A true bonded chain excludes star-shaped impropers in any ordering.
+            is_proper_chain = (p1, p2) in bond_set and (p3, p4) in bond_set
+            if is_tfd_center and is_proper_chain:
                 # Disable the original torsion term by setting k to 0,
                 # and add the same torsion to alchem_torsion_force with lambda scaling.
                 torsforce.setTorsionParameters(idx, p1, p2, p3, p4, nperiod, phase, 0.0)
                 alchem_torsion_force.addTorsion(p1, p2, p3, p4, [k, nperiod, phase])
-
+                hot_atoms.update((p1, p2, p3, p4))
                 tors_changed = True
     if not tors_changed:
-        logger.info(f"Torsion scale was not applied")
+        logger.info("Torsion scale was not applied")
     else:
-        logger.info(f"Torsion lambda schedule added with energy expression {energy_expression}")
+        logger.info("Torsion lambda schedule added with energy expression %s (%d hot atoms)", energy_expression,
+                    len(hot_atoms))
         osys.addForce(alchem_torsion_force)
+    return hot_atoms
 
 def _decouple_alchemical_group(natoms: int, nbforce: NonbondedForce, custom_nbforce: CustomNonbondedForce,
                                lj14: CustomBondForce, alchem_atoms, vlambda, elambda):
@@ -506,35 +520,47 @@ def _add_alchemical_nonbonded_force(osys: System, gk: GlobalKeys):
         osys.addForce(lig_lj14)
     logger.info(f"ab_vlam {vlam} ab_elam {elam} ab_ligatoms {ab_ligatoms}")
 
-def _add_perturb_nonbonded_force(osys: System, gk: GlobalKeys, customLambdaSchedules: dict = None, softcore_alpha: float = 0.5):
+
+def _add_perturb_nonbonded_force(osys: System,
+                                 gk: GlobalKeys,
+                                 customLambdaSchedules: Optional[dict] = None,
+                                 softcore_alpha: float = 0.5):
+    validate_relocation_mc_backend(gk, enable_perturb_nonbonded=True)
     ab_ligatoms = gk.ab.ligatoms
     if ab_ligatoms is None:
         logger.info("No ligand atoms found, perturb_nonbonded_force not added.")
         return
     nbforce = get_force_from_system_by_name(osys, "NonbondedForce")
     natoms = osys.getNumParticles()
-    _add_alchem_torsion_force(osys, gk)
+    hot_atoms = _add_alchem_torsion_force(osys, gk)
 
+    use_cupo = gk.openmm.perturb_nonbonded_backend == "cupo"
     if customLambdaSchedules is not None:
         logger.info("use customLambdaSchedules to perturb nonbonded force.")
         logger.info(f"customLambdaSchedules: {customLambdaSchedules}")
-        perturb_nb_force, coulomb_14_force, lj_14_force = _make_perturb_nonbonded_force(
-                                                    nbforce,
-                                                    natoms,
-                                                    ab_ligatoms,
-                                                    customLambdaSchedules,
-                                                    gk.ab.ilam,
-                                                    softcore_alpha,
-                                                    gk.filename.getListOfOHH())
+        (perturb_nb_force, coulomb_14_force, lj_14_force, alchem_coulomb_14_force,
+         alchem_lj_14_force) = _make_perturb_nonbonded_force(nbforce,
+                                                             natoms,
+                                                             ab_ligatoms,
+                                                             customLambdaSchedules,
+                                                             gk.ab.ilam,
+                                                             softcore_alpha,
+                                                             gk.filename.getListOfOHH(),
+                                                             use_cupo=use_cupo,
+                                                             use_dispersion_correction=gk.openmm.perturb_nonbonded_lrc,
+                                                             hot_atoms=hot_atoms)
     elif len(gk.ab.lambda_schedules["lambdaA_charge"]) > 0:
-        perturb_nb_force, coulomb_14_force, lj_14_force = _make_perturb_nonbonded_force(
-                                                    nbforce,
-                                                    natoms,
-                                                    ab_ligatoms,
-                                                    gk.ab.lambda_schedules,
-                                                    gk.ab.ilam,
-                                                    softcore_alpha,
-                                                    gk.filename.getListOfOHH())
+        (perturb_nb_force, coulomb_14_force, lj_14_force, alchem_coulomb_14_force,
+         alchem_lj_14_force) = _make_perturb_nonbonded_force(nbforce,
+                                                             natoms,
+                                                             ab_ligatoms,
+                                                             gk.ab.lambda_schedules,
+                                                             gk.ab.ilam,
+                                                             softcore_alpha,
+                                                             gk.filename.getListOfOHH(),
+                                                             use_cupo=use_cupo,
+                                                             use_dispersion_correction=gk.openmm.perturb_nonbonded_lrc,
+                                                             hot_atoms=hot_atoms)
     # TODO: add support when lambda schedules are not available, for perturb nonbonded force.
     else:
         raise RuntimeError("No lambda schedule found in gk.ab.lambda_schedules.")
@@ -544,6 +570,8 @@ def _add_perturb_nonbonded_force(osys: System, gk: GlobalKeys, customLambdaSched
         osys.addForce(perturb_nb_force)
         osys.addForce(coulomb_14_force)
         osys.addForce(lj_14_force)
+        osys.addForce(alchem_coulomb_14_force)
+        osys.addForce(alchem_lj_14_force)
 
         for ii, force in enumerate(osys.getForces()):
             if isinstance(force, NonbondedForce):
@@ -563,8 +591,16 @@ def _make_perturb_nonbonded_force(
     lambda_index: int,
     softcore_alpha: float = 1.0,
     OHH_list = None,
-    enable_alchem_water: bool = True):
+    enable_alchem_water: bool = True,
+    use_cupo: bool = False,
+    use_dispersion_correction: bool = True,
+    hot_atoms: Optional[set[int]] = None):
     from PerturbNonbondedPlugin import PerturbNonbondedForce
+    alchem_atom_set = {int(i) for i in alchem_atoms}
+    hot_atom_set = {int(i) for i in hot_atoms} if hot_atoms else set()
+    if hot_atom_set and not hot_atom_set.issubset(alchem_atom_set):
+        unexpected = sorted(hot_atom_set - alchem_atom_set)
+        raise ValueError(f"hot_atoms must be a subset of alchem_atoms; unexpected atom indices: {unexpected}")
     alchem_total_qold, alchem_total_qnew, alchem_total_qeps = 0.0, 0.0, 1.e-6
 
     logger.info(f"Initialize perturb nonbonded force with lambda_index {lambda_index}")
@@ -579,6 +615,9 @@ def _make_perturb_nonbonded_force(
     alchem_water_chargeB = dict() # key: atom index, value: charge for state B. Used for perturbing alchemical water charges.
 
     perturb_nonbonded_force = PerturbNonbondedForce()
+    perturb_nonbonded_force.setBackend(
+        PerturbNonbondedForce.CuPO if use_cupo else PerturbNonbondedForce.OMM
+    )
 
     lig_total_charge = 0.0
     for idx in alchem_atoms:
@@ -627,9 +666,11 @@ def _make_perturb_nonbonded_force(
                 logger.info(f"AlchemWater atom {atom_O, atomH1, atomH2} chargeB: {q_O} {qH1 + alchem_q_mod} {qH2 + alchem_q_mod}")
 
 
+    particle_charge_abc: list[tuple[float, float, float]] = []
     for ii in range(natoms):
         charge, sigma, epsilon = nbforce.getParticleParameters(ii)
-        if ii in alchem_atoms:
+        qA_e = charge.value_in_unit(unit.elementary_charge)
+        if ii in alchem_atom_set:
             chargeA = charge
             chargeB = 0
             sigmaA = sigma
@@ -638,6 +679,7 @@ def _make_perturb_nonbonded_force(
             epsilonB = 0
             isDummy = True
             isREST2 = False
+            particle_charge_abc.append((qA_e, 0.0, 0.0))
 
             perturb_nonbonded_force.addParticle(chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isREST2)
         elif enable_alchem_water and ii in alchem_water_chargeB.keys():
@@ -650,6 +692,8 @@ def _make_perturb_nonbonded_force(
             epsilonB = epsilon
             isDummy = False
             isREST2 = False
+            qB_e = float(alchem_water_chargeB[ii])
+            particle_charge_abc.append((qA_e, qB_e, 0.5 * (qA_e + qB_e)))
 
             perturb_nonbonded_force.addParticle(chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isREST2)
         else:
@@ -661,12 +705,27 @@ def _make_perturb_nonbonded_force(
             epsilonB = epsilon
             isDummy = False
             isREST2 = False
+            particle_charge_abc.append((qA_e, qA_e, qA_e))
 
             perturb_nonbonded_force.addParticle(chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isREST2)
 
     perturb_nonbonded_force.setSoftcoreAlpha(1.0)
     perturb_nonbonded_force.setNonbondedMethod(PerturbNonbondedForce.PME)
     perturb_nonbonded_force.setCutoffDistance(nbforce.getCutoffDistance())
+    if use_cupo:
+        # CuPO's exclusion correction uses the periodic minimum image. FELIS
+        # already evaluates the physical 1-4 replacement CustomBondForces with
+        # periodic boundaries; the discarded zero exceptions must match it.
+        perturb_nonbonded_force.setExceptionsUsePeriodicBoundaryConditions(True)
+    # This is a Perturb Hamiltonian choice, not the discarded GROMACS force's
+    # setting. Both backends default to the historical analytic endpoint LRC.
+    if type(use_dispersion_correction) is not bool:
+        raise ValueError("use_dispersion_correction must be a boolean")
+    perturb_nonbonded_force.setUseDispersionCorrection(use_dispersion_correction)
+    logger.info("Perturb LJ LRC: backend=%s enabled=%s (analytic endpoint correction)",
+                "cupo" if use_cupo else "omm", use_dispersion_correction)
+    if not use_dispersion_correction:
+        logger.warning("Perturb LJ LRC explicitly disabled: this changes the Hamiltonian")
     perturb_nonbonded_force.enableEnergyConstantCache(True)
     perturb_nonbonded_force.setLambdaSchedules(
         elamA_list,
@@ -690,19 +749,75 @@ def _make_perturb_nonbonded_force(
     lj_14_force.addGlobalParameter("cutoff", nbforce.getCutoffDistance().value_in_unit(unit.nanometer))
     lj_14_force.setUsesPeriodicBoundaryConditions(nbforce.usesPeriodicBoundaryConditions())
 
+    alchem_coulomb_14_expr = (
+        "step(cutoff-r)*ONE_4PI_EPS0*fudge_qq*q1*q2/r;"
+        "r=distance(p1,p2);"
+        "q1=lamA*qA1+lamB*qB1+lamC*qC1;"
+        "q2=lamA*qA2+lamB*qB2+lamC*qC2;"
+        "lamA=lambdaA_charge(replica_id);"
+        "lamB=lambdaB_charge(replica_id);"
+        "lamC=lambdaC_charge(replica_id);"
+    )
+    alchem_coulomb_14_force = CustomCompoundBondForce(2, alchem_coulomb_14_expr)
+    alchem_coulomb_14_force.setName("alchem_coulomb_14_force")
+    alchem_coulomb_14_force.addTabulatedFunction("lambdaA_charge", Discrete1DFunction([float(x) for x in elamA_list]))
+    alchem_coulomb_14_force.addTabulatedFunction("lambdaB_charge", Discrete1DFunction([float(x) for x in elamB_list]))
+    alchem_coulomb_14_force.addTabulatedFunction("lambdaC_charge", Discrete1DFunction([float(x) for x in elamC_list]))
+    alchem_coulomb_14_force.addGlobalParameter("replica_id", lambda_index)
+    alchem_coulomb_14_force.addGlobalParameter("ONE_4PI_EPS0", 138.93545764438198)
+    alchem_coulomb_14_force.addGlobalParameter("cutoff", nbforce.getCutoffDistance().value_in_unit(unit.nanometer))
+    for param_name in ("fudge_qq", "qA1", "qB1", "qC1", "qA2", "qB2", "qC2"):
+        alchem_coulomb_14_force.addPerBondParameter(param_name)
+    alchem_coulomb_14_force.setUsesPeriodicBoundaryConditions(nbforce.usesPeriodicBoundaryConditions())
+
+    alchem_lj_14_expr = (
+        "step(cutoff-r)*scale*Eq;"
+        "Eq=4*epsilon*((sigma/r)^12-(sigma/r)^6);"
+        "scale=select(step(hot_count-1.5), torsionLambda, "
+        "select(step(hot_count-0.5), sqrt(max(torsionLambda, 0)), 1.0));"
+    )
+    alchem_lj_14_force = CustomBondForce(alchem_lj_14_expr)
+    alchem_lj_14_force.setName("alchem_lj_14_force")
+    alchem_lj_14_force.addPerBondParameter("sigma")
+    alchem_lj_14_force.addPerBondParameter("epsilon")
+    alchem_lj_14_force.addPerBondParameter("hot_count")
+    alchem_lj_14_force.addGlobalParameter("torsionLambda", 1.0)
+    alchem_lj_14_force.addGlobalParameter("cutoff", nbforce.getCutoffDistance().value_in_unit(unit.nanometer))
+    alchem_lj_14_force.setUsesPeriodicBoundaryConditions(nbforce.usesPeriodicBoundaryConditions())
+
     num_exceptions = nbforce.getNumExceptions()
     for idx in range(num_exceptions):
         p1, p2, combinedCharge, combinedSigma, combinedEpsilon = nbforce.getExceptionParameters(idx)
-        # TODO: Consider the rest2 strategy for 1-4 interactions in the future.
-        if combinedCharge != 0.0:
+        is_alchem_pair = (p1 in alchem_atom_set) or (p2 in alchem_atom_set)
+        hot_count = (p1 in hot_atom_set) + (p2 in hot_atom_set)
+
+        if is_alchem_pair:
+            combined_charge_e2 = combinedCharge.value_in_unit(unit.elementary_charge**2)
+            if combined_charge_e2 != 0.0:
+                qA1, qB1, qC1 = particle_charge_abc[p1]
+                qA2, qB2, qC2 = particle_charge_abc[p2]
+                qA_prod = qA1 * qA2
+                if qA_prod == 0.0:
+                    raise ValueError(
+                        f"Cannot infer fudge_qq for alchem 1-4 pair ({p1}, {p2}): "
+                        f"non-zero combinedCharge={combined_charge_e2} with zero qA1*qA2"
+                    )
+                fudge_qq = combined_charge_e2 / qA_prod
+                alchem_coulomb_14_force.addBond([p1, p2], [fudge_qq, qA1, qB1, qC1, qA2, qB2, qC2])
+        elif combinedCharge != 0.0:
             coulomb_14_force.addBond(p1, p2, [combinedCharge])
-        if combinedEpsilon != 0.0:
+
+        if hot_count > 0:
+            combined_eps_kj = combinedEpsilon.value_in_unit(unit.kilojoule_per_mole)
+            if combined_eps_kj != 0.0:
+                alchem_lj_14_force.addBond(p1, p2, [combinedSigma, combinedEpsilon, float(hot_count)])
+        elif combinedEpsilon != 0.0:
             lj_14_force.addBond(p1, p2, [combinedSigma, combinedEpsilon])
         # The perturb_nonbonded_force will not handle 1-4 interactions, so we set the parameters to make the energy contribution zero.
         # The actual 1-4 interactions will be handled by the coulomb_14_force and lj_14_force.
         perturb_nonbonded_force.addException(p1, p2, 0, combinedSigma, 0)
 
-    return perturb_nonbonded_force, coulomb_14_force, lj_14_force
+    return perturb_nonbonded_force, coulomb_14_force, lj_14_force, alchem_coulomb_14_force, alchem_lj_14_force
 
 
 ###############################################
@@ -710,18 +825,17 @@ def _make_perturb_nonbonded_force(
 ###############################################
 
 
-# A hydrogen atom is treated as any particle lighter than this mass (amu). This
-# matches bytemol's heavy-atom convention (atom.mass > 1.01 is heavy; see
-# bytemol.toolkit.system_builder.system_builder_tools.get_index_summary_file).
-_RELOCATIONMC_HEAVY_ATOM_MIN_MASS_AMU = 1.5
-
-
-def _get_relocationmc_ligand_heavy_atoms(osys: System, ligatoms: list[int]) -> list[int]:
-    """Return ligand heavy-atom indices (mass above the hydrogen threshold)."""
+def _get_relocationmc_ligand_heavy_atoms(
+    osys: System, ligatoms: list[int], hydrogen_mass_amu: Optional[float] = None
+) -> list[int]:
+    """Return ligand atoms heavier than the configured hydrogen mass."""
+    if hydrogen_mass_amu is None:
+        # Standard hydrogen mass in GROMACS topologies when HMR is disabled.
+        hydrogen_mass_amu = 1.008
     heavy = []
     for idx in ligatoms:
         mass = osys.getParticleMass(idx).value_in_unit(unit.amu)
-        if mass > _RELOCATIONMC_HEAVY_ATOM_MIN_MASS_AMU:
+        if mass > hydrogen_mass_amu:
             heavy.append(idx)
     if not heavy:
         # Fall back to all ligand atoms if no heavy atom was identified so the
@@ -771,12 +885,12 @@ def _compute_relocationmc_sphere_radius(pos_nm, box_lengths_nm, ligand_heavy_ato
     return float(radius)
 
 
-def _get_relocationmc_alchemical_water_atoms(nbforce, ligatoms: list[int], OHH_list: list) -> set[int]:
-    """Reproduce the PerturbNonbondedForce alchemical-water atom selection.
+def _get_relocationmc_alchemical_water_atoms(nbforce, OHH_list: list) -> set[int]:
+    """Return waters whose charges differ between perturbation states.
 
-    Mirrors ``_make_perturb_nonbonded_force``: when the ligand is charged, the
-    last ``get_num_alchemwat(|q_ligand|)`` water triples are alchemical. Their
-    atom indices are returned so they can be excluded from the labile set.
+    The PerturbNonbondedForce is the source of truth for alchemical-water
+    selection. A water is excluded from the labile set when any of its sites
+    has a different charge in state A and state B.
 
     ``nbforce`` here is the PerturbNonbondedForce, whose Python wrapper returns
     particle parameters as plain numbers in (e, nm, kJ/mol).
@@ -785,26 +899,73 @@ def _get_relocationmc_alchemical_water_atoms(nbforce, ligatoms: list[int], OHH_l
         return float(value.value_in_unit(unit.elementary_charge)) if hasattr(value, "value_in_unit") else float(value)
 
     qeps = 1.e-6
-    lig_total_charge = 0.0
-    for idx in ligatoms:
-        # PerturbNonbondedForce.getParticleParameters returns
-        # (chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isRest2).
-        chargeA, _, _, *_ = nbforce.getParticleParameters(idx)
-        lig_total_charge += _charge_e(chargeA)
     alchem_atoms: set[int] = set()
-    if abs(lig_total_charge) <= qeps:
-        return alchem_atoms
-    alchem_q_needed = lig_total_charge * (-1.0)
-    nalchemwater = get_num_alchemwat(alchem_q_needed)
-    nwater = len(OHH_list)
-    if nalchemwater > nwater:
-        raise RuntimeError(f"RelocationMC: need at least {nalchemwater} water molecules; found {nwater}")
-    for iwat in OHH_list[-nalchemwater:]:
-        for atom in iwat:
-            alchem_atoms.add(int(atom))
-    logger.info(f"RelocationMC: charged ligand (q={lig_total_charge:.3f}e); "
-                f"{nalchemwater} alchemical waters ({len(alchem_atoms)} atoms) excluded from labile set")
+    nalchemwater = 0
+    for water in OHH_list:
+        is_alchemical = False
+        for idx in water:
+            # PerturbNonbondedForce.getParticleParameters returns
+            # (chargeA, sigmaA, epsilonA, chargeB, sigmaB, epsilonB, isDummy, isRest2).
+            chargeA, _, _, chargeB, *_ = nbforce.getParticleParameters(idx)
+            if not math.isclose(_charge_e(chargeA), _charge_e(chargeB), rel_tol=0.0, abs_tol=qeps):
+                is_alchemical = True
+                break
+        if is_alchemical:
+            nalchemwater += 1
+            alchem_atoms.update(int(atom) for atom in water)
+    logger.info(
+        f"RelocationMC: {nalchemwater} alchemical waters "
+        f"({len(alchem_atoms)} atoms) excluded from labile set"
+    )
     return alchem_atoms
+
+
+def _relocation_mc_backend_error(effective_backend):
+    return ValueError(
+        "RelocationMC requires PerturbNonbondedForce with the OMM backend, or "
+        "CuPO with relocation_mc.use_omm_shadow_context=true and a supporting plugin. "
+        f"Effective backend: {effective_backend}. "
+        "Set relocation_mc.enable=false, or use the Perturb/HREMD path with "
+        "openmm.nonbonded_backend='openmm' and openmm.perturb_nonbonded_backend='omm'. "
+        "Ordinary vanilla MD does not construct a Perturb force; setting "
+        "perturb_nonbonded_backend='omm' alone does not enable it."
+    )
+
+
+def validate_relocation_mc_backend(gk: GlobalKeys, *, enable_perturb_nonbonded: bool) -> None:
+    """Reject unsupported RMC paths before input loading or Context creation."""
+    shadow = getattr(gk.relocation_mc, "use_omm_shadow_context", False)
+    if type(shadow) is not bool:
+        raise ValueError("relocation_mc.use_omm_shadow_context must be a boolean")
+    if not gk.relocation_mc.enable:
+        return
+    if gk.openmm.nonbonded_backend != "openmm":
+        effective = f"nonbonded_backend='{gk.openmm.nonbonded_backend}'"
+    elif not enable_perturb_nonbonded:
+        effective = "OpenMM (vanilla/non-Perturb path)"
+    elif gk.openmm.perturb_nonbonded_backend == "cupo" and shadow:
+        return
+    elif gk.openmm.perturb_nonbonded_backend == "omm" and not shadow:
+        return
+    else:
+        effective = (f"Perturb/{gk.openmm.perturb_nonbonded_backend}, "
+                     f"use_omm_shadow_context={shadow} (shadow mode requires CuPO)")
+    raise _relocation_mc_backend_error(effective)
+
+
+def _validate_relocation_mc_force_backend(perturb_force, plugin, *, use_omm_shadow_context=False):
+    backend = perturb_force.getBackend()
+    force_type = plugin.PerturbNonbondedForce
+    if backend == force_type.OMM:
+        use_cupo = False
+    elif backend == force_type.CuPO:
+        use_cupo = True
+    else:
+        raise _relocation_mc_backend_error(f"unknown actual Perturb backend {backend}")
+    if use_cupo != use_omm_shadow_context:
+        raise _relocation_mc_backend_error(
+            f"{'CuPO' if use_cupo else 'OMM'} on the actual PerturbNonbondedForce; "
+            "shadow mode requires CuPO and explicit opt-in")
 
 
 def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
@@ -819,16 +980,30 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
     rmc = gk.relocation_mc
     if not rmc.enable:
         return
+    validate_relocation_mc_backend(gk, enable_perturb_nonbonded=True)
 
     ligatoms = gk.ab.ligatoms
-    if ligatoms is None:
-        logger.info("RelocationMC: no ligand atoms found; force not added.")
-        return
+    if not ligatoms:
+        raise RuntimeError("RelocationMC: no ligand atoms found")
 
     OHH_list = gk.filename.getListOfOHH()
     if not OHH_list:
-        logger.info("RelocationMC: no water molecules found (empty OHH list); force not added.")
-        return
+        raise RuntimeError("RelocationMC: no water molecules found")
+
+    # The PerturbNonbondedForce is required by the RelocationMC CUDA kernels and
+    # must already be present in the System (it is added just before this call).
+    import PerturbNonbondedPlugin as perturb_plugin
+    PerturbNonbondedForce = perturb_plugin.PerturbNonbondedForce
+    perturb_force = None
+    for force in osys.getForces():
+        if PerturbNonbondedForce.isinstance(force):
+            perturb_force = PerturbNonbondedForce.cast(force)
+            break
+    if perturb_force is None:
+        raise RuntimeError("RelocationMC requires a PerturbNonbondedForce in the System, but none was found.")
+    use_shadow = getattr(rmc, "use_omm_shadow_context", False)
+    _validate_relocation_mc_force_backend(
+        perturb_force, perturb_plugin, use_omm_shadow_context=use_shadow)
 
     try:
         from RelocationMCPlugin import LabileMolSiteParameters
@@ -841,32 +1016,28 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
             "LD_LIBRARY_PATH/OPENMM_PLUGIN_DIR are set."
         ) from exc
 
-    # The PerturbNonbondedForce is required by the RelocationMC CUDA kernels and
-    # must already be present in the System (it is added just before this call).
-    from PerturbNonbondedPlugin import PerturbNonbondedForce
-    perturb_force = None
-    for force in osys.getForces():
-        if PerturbNonbondedForce.isinstance(force):
-            perturb_force = PerturbNonbondedForce.cast(force)
-            break
-    if perturb_force is None:
-        raise RuntimeError("RelocationMC requires a PerturbNonbondedForce in the System, but none was found.")
+    shadow_api = all(callable(getattr(RelocationMC, method, None)) for method in
+                     ("setUseOMMShadowContext", "getUseOMMShadowContext"))
+    if use_shadow and not shadow_api:
+        raise RuntimeError(
+            "relocation_mc.use_omm_shadow_context requires a RelocationMCPlugin with "
+            "setUseOMMShadowContext/getUseOMMShadowContext support; upgrade the plugin.")
 
     natoms_per_water = len(OHH_list[0])
     if not all(len(w) == natoms_per_water for w in OHH_list):
         raise RuntimeError("RelocationMC requires every labile water to have the same number of sites")
 
-    # Exclude alchemical (charge-compensating) waters for a charged ligand.
-    excluded_atoms: set[int] = set()
-    if rmc.exclude_alchemical_water:
-        excluded_atoms = _get_relocationmc_alchemical_water_atoms(perturb_force, ligatoms, OHH_list)
+    # Alchemical waters have state-dependent parameters and cannot be labile.
+    excluded_atoms = _get_relocationmc_alchemical_water_atoms(perturb_force, OHH_list)
 
     labile_waters = [w for w in OHH_list if not any(int(a) in excluded_atoms for a in w)]
     if not labile_waters:
         raise RuntimeError("RelocationMC: no labile water molecules remain after exclusions.")
 
     # Centre atoms = ligand heavy atoms.
-    ligand_heavy_atoms = _get_relocationmc_ligand_heavy_atoms(osys, ligatoms)
+    ligand_heavy_atoms = _get_relocationmc_ligand_heavy_atoms(
+        osys, ligatoms, hydrogen_mass_amu=gk.integrator.hmr
+    )
 
     # Sphere radius from the initial minimized coordinates (minimum-image).
     init_pos, init_box = get_initial_pos_pbc(gk)
@@ -889,6 +1060,14 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
 
     relocation = RelocationMC(temperature_K, sphere_radius,
                               int(rmc.exchange_frequency), int(rmc.num_candidate_sites))
+    if shadow_api:
+        relocation.setUseOMMShadowContext(use_shadow)
+    if use_shadow:
+        logger.warning(
+            "RelocationMC CuPO + OMM shadow is an uncorrected mixed-Hamiltonian approximation: "
+            "RMC acceptance uses ONLY OMM energies in a persistent shadow Context; "
+            "no extra CuPO acceptance check occurs. Equilibrium consistency with CuPO "
+            "is not guaranteed.")
     relocation.setRandomSeed(int(rmc.random_seed))
     relocation.setLigandAtoms([int(i) for i in ligand_heavy_atoms])
 
@@ -941,7 +1120,7 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
         # HREMD launches one process per rank; make the log filename unique so
         # ranks do not contend for the same file. NOTE: in hremd the system is
         # built in the main process and forked to workers, so a main-pid suffix
-        # is NOT unique across ranks — pass a per-rank path via rmc.verbose_log.
+        # is NOT unique across ranks; pass a per-rank path via rmc.verbose_log.
         log_path = str(rmc.verbose_log)
         stem, suffix = os.path.splitext(log_path)
         rank_log = f"{stem}.pid{os.getpid()}{suffix or '.log'}"
@@ -961,6 +1140,13 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
 ########################################
 
 
+def _get_nvidia_dynamics():
+    # Import only for an explicitly selected backend; no silent stock fallback.
+    import nv_openmm_plugin as nv
+    nv._load()
+    return nv
+
+
 def _add_monte_carlo_barostat(osys: System, gk: GlobalKeys) -> None:
     itg = gk.integrator
     if not itg.npt:
@@ -968,9 +1154,15 @@ def _add_monte_carlo_barostat(osys: System, gk: GlobalKeys) -> None:
     targetP_bar = itg.targetP_bar
     targetT_K = itg.targetT_K
     freq = itg.npt_mc_freq
-    baro = MonteCarloBarostat(targetP_bar, targetT_K, freq)
+    if gk.openmm.dynamics_backend == "nvidia":
+        nv = _get_nvidia_dynamics()
+        baro = nv.MonteCarloBarostat(targetP_bar * unit.bar, targetT_K * unit.kelvin, frequency=freq)
+        label = "NV MonteCarloBarostat"
+    else:
+        baro = MonteCarloBarostat(targetP_bar, targetT_K, freq)
+        label = "OpenMM MonteCarloBarostat"
     osys.addForce(baro)
-    logger.info(f"MonteCarloBarostat: {targetP_bar} bar {targetT_K} K per {freq} step(s)")
+    logger.info(f"{label}: {targetP_bar} bar {targetT_K} K per {freq} step(s)")
 
 
 ##########
@@ -1017,7 +1209,49 @@ def _get_system_topology(gk: GlobalKeys) -> tuple[System, Topology]:
         raise NotImplementedError(f"unknown params_ecosystem {gk.openmm.params_ecosystem}")
 
 
-def get_system_topology(gk: GlobalKeys, enable_perturb_nonbonded: bool = False, customLambdaSchedules: dict = None) -> tuple[System, Topology]:
+def _validate_native_cupo_scope(gk, enable_perturb_nonbonded, custom_lambda_schedules, vanilla_md):
+    if gk.openmm.nonbonded_backend != "cupo_native":
+        return
+    gk.openmm.__post_init__()
+    if not vanilla_md or enable_perturb_nonbonded:
+        raise ValueError("Native CuPO is supported only for vanilla MD, not Perturb/HREMD")
+    if (gk.ab.ligatoms is not None or gk.ab.lam_list is not None or
+            any(gk.ab.lambda_schedules.values()) or custom_lambda_schedules is not None):
+        raise ValueError("Native CuPO vanilla MD does not support alchemical atoms or lambda schedules")
+
+
+def _replace_native_cupo_nonbonded(osys: System, gk: GlobalKeys) -> None:
+    sources = [(i, f) for i, f in enumerate(osys.getForces()) if isinstance(f, NonbondedForce)]
+    if len(sources) != 1:
+        raise ValueError("Native CuPO requires exactly one ordinary NonbondedForce")
+    index, source = sources[0]
+    if source.getNonbondedMethod() != NonbondedForce.PME:
+        raise ValueError("Native CuPO vanilla integration currently requires a periodic PME source")
+    if not source.getIncludeDirectSpace():
+        raise ValueError("Native CuPO cannot preserve a reciprocal-only NonbondedForce")
+    if source.getReciprocalSpaceForceGroup() not in (-1, source.getForceGroup()):
+        raise ValueError("Native CuPO cannot preserve a separate reciprocal force group")
+    # Convert before removal: a missing plugin or unsupported source fails without
+    # mutating the System. The constructor copies particles, offsets and exceptions.
+    nv = _get_nvidia_dynamics()
+    native = nv.NonbondedForce(source)
+    native.setName(source.getName())
+    native.setForceGroup(source.getForceGroup())
+    native.setUseDispersionCorrection(gk.openmm.native_cupo_lrc)
+    logger.info("Native CuPO NonbondedForce: PME -> Prolate, cutoff=%s, LJ LRC=%s "
+                "(source LRC=%s); automatic NPT box safety; dynamics=%s",
+                source.getCutoffDistance(), gk.openmm.native_cupo_lrc,
+                source.getUseDispersionCorrection(), gk.openmm.dynamics_backend)
+    if not gk.openmm.native_cupo_lrc:
+        logger.warning("Native CuPO LJ LRC explicitly disabled: this changes the Hamiltonian")
+    osys.addForce(native)
+    osys.removeForce(index)
+
+
+def get_system_topology(gk: GlobalKeys, enable_perturb_nonbonded: bool = False,
+                        customLambdaSchedules: dict = None, *, vanilla_md: bool = False) -> tuple[System, Topology]:
+    validate_relocation_mc_backend(gk, enable_perturb_nonbonded=enable_perturb_nonbonded)
+    _validate_native_cupo_scope(gk, enable_perturb_nonbonded, customLambdaSchedules, vanilla_md)
     osys, otop = _get_system_topology(gk)
     _add_position_restraints(osys, gk)
     _add_boresch_restraints(osys, gk)
@@ -1031,8 +1265,12 @@ def get_system_topology(gk: GlobalKeys, enable_perturb_nonbonded: bool = False, 
         _add_alchemical_nonbonded_force(osys, gk)
 
     _set_unique_forcegroup(osys)
+    if gk.openmm.nonbonded_backend == "cupo_native":
+        _replace_native_cupo_nonbonded(osys, gk)
     _add_monte_carlo_barostat(osys, gk)
-    osys.addForce(CMMotionRemover())
+    if gk.openmm.dynamics_backend != "nvidia":
+        osys.addForce(CMMotionRemover())
+    # NV LangevinMiddle removes COM itself, at the same every-step frequency.
     return osys, otop
 
 
@@ -1041,6 +1279,20 @@ def get_integrator(gk: GlobalKeys) -> Integrator:
     name = itg.name
     dt_ps = itg.dt_ps
     randomseed = itg.randomseed
+    if gk.openmm.dynamics_backend == "nvidia":
+        if IntegratorNameOption(name) != IntegratorNameOption.LangevinMiddleIntegrator:
+            raise ValueError("NVIDIA dynamics currently require LangevinMiddleIntegrator")
+        nv = _get_nvidia_dynamics()
+        oitg = nv.LangevinMiddleIntegrator(
+            itg.targetT_K * unit.kelvin,
+            itg.friction_1_ps / unit.picosecond,
+            dt_ps * unit.picosecond,
+            comFrequency=1,
+            seed=randomseed,
+        )
+        oitg.setConstraintTolerance(itg.constraint_tol)
+        logger.info("NV LangevinMiddleIntegrator, COM removal every step")
+        return oitg
     if IntegratorNameOption(name) == IntegratorNameOption.LangevinMiddleIntegrator:
         targetT_K = itg.targetT_K
         friction_1_ps = itg.friction_1_ps
@@ -1063,7 +1315,7 @@ def get_integrator(gk: GlobalKeys) -> Integrator:
 
 
 def get_simulation(gk: GlobalKeys) -> Simulation:
-    osys, otop = get_system_topology(gk)
+    osys, otop = get_system_topology(gk, vanilla_md=True)
     oitg = get_integrator(gk)
     plt_str = gk.openmm.platform
     oplf: Platform = Platform.getPlatformByName(plt_str)

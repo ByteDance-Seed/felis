@@ -229,6 +229,10 @@ class GKAB:
                 # Build the full REST2 lambda schedule across all windows so
                 # that downstream code (e.g. HREMD replica setup) can index
                 # any replica_id, not just the current ilam.
+                # check() re-runs __post_init__, and repex_v2 checks each
+                # replica twice. Rebuild instead of appending duplicate states.
+                for values in self.lambda_schedules.values():
+                    values.clear()
                 for entry in self.lam_list:
                     if len(entry) != 7:
                         raise ValueError(
@@ -283,6 +287,15 @@ class GKOpenMM:
 
     platform: str = "CUDA"
     precision: str = "mixed"
+    # Ordinary vanilla MD only; separate from the alchemical Perturb backend.
+    nonbonded_backend: str = "openmm"
+    native_cupo_lrc: bool = True
+    # Opt in explicitly; existing FELIS jobs keep their original backend.
+    perturb_nonbonded_backend: str = "omm"
+    # Preserve the historical Perturb Hamiltonian for either backend.
+    perturb_nonbonded_lrc: bool = True
+    # Keep dynamics selection separate from the nonbonded implementation.
+    dynamics_backend: str = "openmm"
     params_ecosystem: str = "gromacs"
     checkpoint_interval: int = 125000
     exchange_interval: int = 250
@@ -293,6 +306,25 @@ class GKOpenMM:
         assert self.platform in ("CUDA", "CPU", "Reference")
         if self.platform == "CUDA":
             assert self.precision in ("mixed", "double")
+        if self.nonbonded_backend not in ("openmm", "cupo_native"):
+            raise ValueError("openmm.nonbonded_backend must be 'openmm' or 'cupo_native'")
+        if type(self.native_cupo_lrc) is not bool:
+            raise ValueError("openmm.native_cupo_lrc must be a boolean")
+        if type(self.perturb_nonbonded_lrc) is not bool:
+            raise ValueError("openmm.perturb_nonbonded_lrc must be a boolean")
+        if self.perturb_nonbonded_backend not in ("omm", "cupo"):
+            raise ValueError("openmm.perturb_nonbonded_backend must be 'omm' or 'cupo'")
+        if self.nonbonded_backend == "cupo_native":
+            if self.platform != "CUDA" or self.precision != "mixed":
+                raise ValueError("Native CuPO requires CUDA platform with mixed precision")
+            if self.perturb_nonbonded_backend != "omm":
+                raise ValueError("Native CuPO cannot be combined with the CuPO Perturb backend")
+        if self.perturb_nonbonded_backend == "cupo" and (self.platform != "CUDA" or self.precision != "mixed"):
+            raise ValueError("CuPO Perturb backend requires CUDA platform with mixed precision")
+        if self.dynamics_backend not in ("openmm", "nvidia"):
+            raise ValueError("openmm.dynamics_backend must be 'openmm' or 'nvidia'")
+        if self.dynamics_backend == "nvidia" and (self.platform != "CUDA" or self.precision != "mixed"):
+            raise ValueError("NVIDIA dynamics require CUDA platform with mixed precision")
         assert self.params_ecosystem in ("gromacs",)
 
 
@@ -308,6 +340,9 @@ class GKRelocationMC:
 
     Attributes:
         enable: Master switch. Default is False (off).
+        use_omm_shadow_context: Explicit CuPO-only approximation: accept RMC moves
+            using a persistent OMM shadow only, with no extra CuPO acceptance
+            check. Equilibrium consistency with CuPO is not guaranteed.
         exchange_frequency: Number of MD integration steps between automatic
             relocation attempts. Default is 1000.
         num_candidate_sites: MTM proposal-pool size K passed directly to the
@@ -324,16 +359,13 @@ class GKRelocationMC:
         temperature_K: RelocationMC Metropolis temperature in kelvin. When
             None, the integrator target temperature is used. Default is None.
         random_seed: Random seed for the Monte Carlo sampler. Default is 20260829.
-        orientations_enabled: Legacy compatibility field. MTM always enables
-            orientations, regardless of this value.
-        use_cavity_bias: Legacy compatibility field. MTM always disables the
-            cavity/proposal volume bias, regardless of this value.
-        exclude_alchemical_water: When the ligand is charged, exclude the
-            alchemical (charge-compensating) waters from the labile set.
-            Default is True.
+        orientations_enabled: Legacy compatibility field. Must be True.
+        use_cavity_bias: Legacy compatibility field. Must be False.
+        exclude_alchemical_water: Legacy compatibility field. Must be True.
     """
 
     enable: bool = False
+    use_omm_shadow_context: bool = False
     exchange_frequency: int = 1000
     num_candidate_sites: int = 16384
     sphere_radius_offset_nm: float = 0.3
@@ -342,17 +374,22 @@ class GKRelocationMC:
     temperature_K: float = None
     random_seed: int = 20260829
     orientations_enabled: bool = True
-    use_cavity_bias: bool = True
+    use_cavity_bias: bool = False
     exclude_alchemical_water: bool = True
     verbose_log: str = None
 
     def __post_init__(self):
+        if type(self.use_omm_shadow_context) is not bool:
+            raise ValueError("relocation_mc.use_omm_shadow_context must be a boolean")
         if not self.enable:
             return
         assert self.exchange_frequency > 0, "relocation_mc.exchange_frequency must be positive"
         assert self.num_candidate_sites > 0, "relocation_mc.num_candidate_sites must be positive"
         assert self.sphere_radius_offset_nm >= 0.0, "relocation_mc.sphere_radius_offset_nm must be >= 0"
         assert self.sphere_radius_scale > 0.0, "relocation_mc.sphere_radius_scale must be > 0"
+        assert self.orientations_enabled, "relocation_mc.orientations_enabled must be true for MTM"
+        assert not self.use_cavity_bias, "relocation_mc.use_cavity_bias must be false for MTM"
+        assert self.exclude_alchemical_water, "relocation_mc.exclude_alchemical_water must be true"
         if self.sphere_radius_nm is not None:
             assert self.sphere_radius_nm > 0.0, "relocation_mc.sphere_radius_nm must be positive"
 
@@ -452,7 +489,7 @@ class GlobalKeys:
 
         Args:
             tkv: String of form "type:key1.key2:value" or "type:key1.key2:"
-                 for None value. Type can be "i" (int), "f" (float), or "s" (string).
+                 for None value. Type can be "i" (int), "f" (float), "s" (string), or "b" (boolean).
 
         Example:
             >>> gk.update_by_tkv("f:integrator.targetT_K:300.0")
@@ -468,12 +505,16 @@ class GlobalKeys:
             raise ValueError(f"invalid tkv: {tkv}")
         if v == "":
             v = None
-        assert t in ("i", "f", "s")
+        assert t in ("i", "f", "s", "b")
         if v is not None:
             if t == "i":
                 v = int(v)
             elif t == "f":
                 v = float(v)
+            elif t == "b":
+                if v.lower() not in ("true", "false", "1", "0"):
+                    raise ValueError(f"invalid boolean tkv value: {v}")
+                v = v.lower() in ("true", "1")
         ks = k.split(".")
         assert len(ks) == 2
         k1, k2 = ks

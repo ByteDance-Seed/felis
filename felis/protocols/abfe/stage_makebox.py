@@ -13,6 +13,7 @@ from felis.protocols.abfe.config_types import ABFEInputConfig
 from felis.protocols.abfe.config_types import ABStage
 from felis.protocols.abfe.config_types import ABStageExecutionBase
 from felis.protocols.abfe.config_types import ABStageExecutionRegister
+from felis.utils.topfile_tools import check_water_model_compatibility
 
 
 def prepare_system(outdir: str,
@@ -22,7 +23,8 @@ def prepare_system(outdir: str,
                    itp: str,
                    cofactor_sdfs: list[str] = None,
                    cofactor_itps: list[str] = None,
-                   pro_ionic_strength: float = 0.0):
+                   pro_ionic_strength: float = 0.0,
+                   water_model: str = "tip3p"):
     assert os.path.isfile(sdf)
     assert os.path.isfile(itp)
     assert Path(sdf).stem == Path(itp).stem
@@ -32,6 +34,8 @@ def prepare_system(outdir: str,
     if cofactor_itps is None:
         cofactor_itps = []
     assert len(cofactor_sdfs) == len(cofactor_itps)
+
+    check_water_model_compatibility([protop, *cofactor_itps], water_model)
 
     def sysX_impl(sdf, itp, cof_sdf_list, cof_itp_list, x, dict_template):
         stem = Path(sdf).stem
@@ -88,7 +92,8 @@ def prepare_system(outdir: str,
         "solvent_concentration": pro_ionic_strength,
         "move_solute_to_box_center": True,
         "box_creation_mode": "padding",
-        "box_padding": 1.0
+        "box_padding": 1.0,
+        "water_model": water_model,
     }
     ligand_dict_template = {
         # "ligand_structures": [],
@@ -99,7 +104,8 @@ def prepare_system(outdir: str,
         "solvent_concentration": 0.0,
         "move_solute_to_box_center": True,
         "box_creation_mode": "padding",
-        "box_padding": 1.2
+        "box_padding": 1.2,
+        "water_model": water_model,
     }
     os.makedirs(outdir, exist_ok=True)
     sysX_impl(sdf, itp, [], [], "A", ligand_dict_template)
@@ -133,6 +139,7 @@ class ABStageExecution_makebox(ABStageExecutionBase):
             cofactor_sdfs=acfg.cofsdfs,
             cofactor_itps=acfg.cofitps,
             pro_ionic_strength=acfg.pro_ionic_strength,
+            water_model=acfg.water_model,
         )
         shutil.copy(sdf_abs, job_context.prepare_dir)
         shutil.copy(acfg.itpfile, job_context.prepare_dir)

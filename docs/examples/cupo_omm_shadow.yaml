@@ -1,0 +1,15 @@
+# Merge this fragment into an existing Perturb/HREMD input configuration.
+# Experimental: ONLY OMM RMC acceptance; no CuPO correction. This does not
+# guarantee sampling of the CuPO equilibrium distribution.
+openmm:
+  nonbonded_backend: openmm
+  perturb_nonbonded_backend: cupo
+  perturb_nonbonded_lrc: true
+  dynamics_backend: nvidia
+  platform: CUDA
+  precision: mixed
+relocation_mc:
+  enable: true
+  use_omm_shadow_context: true
+  exchange_frequency: 1000
+  num_candidate_sites: 16384

@@ -42,6 +42,14 @@ pbc                       = xyz
 
 
 def check_legal_path(paths: Union[str, List[str]]):
+    """Validate that all given file paths exist on disk.
+
+    Args:
+        paths: A single file path or a list of file paths to validate.
+
+    Raises:
+        IOError: If any path does not exist.
+    """
     if isinstance(paths, str):
         paths = [
             paths,
@@ -52,19 +60,36 @@ def check_legal_path(paths: Union[str, List[str]]):
 
 
 def _reformat_gro_itp_files(sdf_or_xyz_files: List[str], itp_files: List[str], output_dir: str, start_name: str):
-    """
-    given sdf/xyz files and itp files with all identities to be ligands or all identities to be cofactors, 
-    if all ligands identity: start_name = "M"
-    if all cofactors identity: start_name = "C"
-    generate itp files and gro files with following rules:
-        1. rename itp files to MXX.itp and CXX.itp; XX both starts with 00, 01, 02, ...
-        2. generate gro files with naming MXX.gro and CXX.gro by first converting sdf to xyz then to gro
-        3. change moleculetype, resname in itp files to MXX and CXX
-        4. change atomtype in itp files to have "MXX_" and "CXX_" prefix 
-        to avoid shared atomtype naming with different FF params in different ligands, cofactors and protein
-        5. itp_files can have duplicate values to allow multiple sdf files sharing same molecule type 
-    
-    return gro_files, itp_files
+    """Convert small-molecule structure and topology files to GROMACS gro/itp with standardized naming.
+
+    Given sdf/xyz files and their corresponding itp files (all ligands or all cofactors),
+    generates renamed gro and itp files following these rules:
+
+        1. Rename itp files to ``{start_name}XX.itp`` (XX = 00, 01, 02, ...).
+        2. Generate gro files named ``{start_name}XX.gro`` by converting sdf → xyz → gro.
+        3. Change moleculetype and resname in itp files to ``{start_name}XX``.
+        4. Prefix atomtype names with ``{start_name}XX_`` to avoid clashes between
+           different ligands, cofactors, and protein atomtypes.
+        5. Duplicate itp_files entries are allowed so that multiple sdf files can share
+           the same molecule type.
+
+    A ``small_molecule_name_mapping.json`` file is written to *output_dir* recording the
+    original-to-new name mappings.
+
+    Args:
+        sdf_or_xyz_files: Structure files (.sdf or .xyz) for each small molecule.
+        itp_files: Topology files (.itp) corresponding to each structure file.
+            Duplicate entries are allowed.
+        output_dir: Directory where output gro/itp files and the name-mapping JSON
+            are written.
+        start_name: Naming prefix — ``"M"`` for ligands, ``"C"`` for cofactors.
+
+    Returns:
+        A tuple ``(gro_files, itp_files)`` of output file paths, each a list of strings.
+
+    Raises:
+        RuntimeError: If *start_name* is not ``"M"`` or ``"C"``, or if a structure
+            file does not end with ``.sdf`` or ``.xyz``.
     """
     # 0. input sanity check
     assert start_name in ["M", "C"], RuntimeError(f"start_name {start_name} must be M or C")
@@ -130,15 +155,34 @@ def prepare_small_molecules(structures: List[str],
                             itps: List[str],
                             output_dir: str,
                             lig_cofactor_identities: List[str] = None) -> Tuple[List[str], List[str]]:
-    """
-       given small molecule structure list (xyz/sdf files) and topology files (itp files),
-       with lig_cofactor_identities marking each small molecule's identity as either "LIG" or "COF"
-       parse each ligand/cofactor structure to gro file and rename to MXX.gro or CXX.gro (XX: 00, 01, 02 ...)
-       parse each ligand/cofactor itp with molecule type, resname and atomtype renamed
-       output:
-            (list of small molecule gro files, list of corresponding itp files)
-       NOTE here multiple small molecules can share same itp files
-       NOTE same type of molecules should stay together inside the ligand_itps list!!! [XXX, YYY, XXX] is NOT a valid itps input!!!!
+    """Prepare gro and itp files for small molecules (ligands and cofactors).
+
+    Converts each small-molecule structure file to a gro file and renames its itp
+    topology, using ``MXX`` naming for ligands and ``CXX`` naming for cofactors
+    (XX = 00, 01, 02, ...).
+
+    Note:
+        Multiple small molecules may share the same itp file.  However, molecules of
+        the same type **must be contiguous** in the input lists.  For example,
+        ``[itp_A, itp_B, itp_A]`` is **not** valid because the two ``itp_A`` entries
+        are separated by ``itp_B``.
+
+    Args:
+        structures: Paths to small-molecule structure files (.xyz or .sdf).
+        itps: Paths to corresponding topology files (.itp).  Must be the same length
+            as *structures*.
+        output_dir: Directory where output files are written.
+        lig_cofactor_identities: Optional list of identity labels (``"LIG"`` or
+            ``"COF"``) for each small molecule.  If ``None``, all molecules are
+            treated as ligands (``"LIG"``).
+
+    Returns:
+        A tuple ``(gro_files, itp_files)`` of output file paths, each a list of
+        strings in the same order as the input.
+
+    Raises:
+        RuntimeError: If input lengths mismatch or identity labels are invalid.
+        IOError: If same-type molecules are not contiguous in *itps*.
     """
     ####################
     # 0. input sanity check
@@ -210,6 +254,22 @@ def prepare_small_molecules(structures: List[str],
 
 
 def prepare_protein(protein_structure: str, protein_top: str, output_dir: str):
+    """Copy protein structure and topology files to the output directory with standardized names.
+
+    The protein gro file is saved as ``protein.gro`` and the topology as ``protein.top``
+    under *output_dir*.
+
+    Args:
+        protein_structure: Path to the protein structure file (.gro).
+        protein_top: Path to the protein topology file (.top).
+        output_dir: Directory where output files are written.
+
+    Returns:
+        A tuple ``(gro_path, top_path)`` of output file paths.
+
+    Raises:
+        AssertionError: If *protein_structure* is not a .gro file.
+    """
 
     assert protein_structure[-4:].lower() in [".gro"], "only gro is allowed"
     check_legal_path(protein_structure)
@@ -226,6 +286,22 @@ def prepare_protein(protein_structure: str, protein_top: str, output_dir: str):
 
 
 def _get_num_water(solute_gro: str, solvated_gro: str):
+    """Calculate the number of water molecules added during solvation.
+
+    Compares the line counts of the solute and solvated gro files.  Each water
+    molecule occupies exactly 3 lines in a gro file, so the difference divided
+    by 3 gives the water count.
+
+    Args:
+        solute_gro: Path to the solute gro file (before solvation).
+        solvated_gro: Path to the solvated gro file (after solvation).
+
+    Returns:
+        The number of water molecules added.
+
+    Raises:
+        AssertionError: If the line-count difference is not divisible by 3.
+    """
     with open(solute_gro, 'r') as f:
         num_lines_gas = sum(1 for _ in f)
     with open(solvated_gro, 'r') as f:
@@ -235,9 +311,41 @@ def _get_num_water(solute_gro: str, solvated_gro: str):
     return num_water
 
 
-def add_water_ions_counterions(solute_gro: str, solute_top: str, conc: float, solvent_ions: Tuple[str, str],
-                               output_dir: str) -> Tuple[str, str]:
-    """solute_gro should NOT contain molecules with SOL moleculename, if there are crystalized water, rename it in gro and top file!!!!!"""
+def add_water_ions_counterions(solute_gro: str, solute_top: str, water_model: str, conc: float,
+                               solvent_ions: Tuple[str, str], output_dir: str) -> Tuple[str, str]:
+    """Solvate a solute and add ions to achieve the target concentration.
+
+    Produces ``system.gro`` and ``system.top`` in *output_dir* by:
+
+        1. Solvating the solute with the specified water model using ``gmx solvate``.
+        2. Adding the water topology to the top file.
+        3. Running ``gmx genion`` to add counter-ions (for neutralization) and
+           solvent ions at the requested concentration.
+
+    Warning:
+        This function will intentionally crash (via assertion in
+        :func:`~bytemol.toolkit.system_builder.system_builder_tools.include_water_in_top`)
+        if crystal waters in *solute_top* are not renamed.  This forces the user to
+        distinguish crystal waters from GMX-added solvent, preventing ``genion``
+        from mutating crystal waters into ions.
+
+    Args:
+        solute_gro: Path to the solute gro file.
+        solute_top: Path to the solute topology file.
+        water_model: Water model to use — ``"tip3p"`` or ``"opc3"``.
+        conc: Target ion concentration in mol/L.  Use 0.0 to add only counter-ions
+            for charge neutralization.
+        solvent_ions: A tuple ``(cation, anion)`` specifying ion types
+            (e.g., ``("NA", "CL")``).
+        output_dir: Directory where ``system.gro`` and ``system.top`` are written.
+
+    Returns:
+        A tuple ``(system_gro, system_top)`` of output file paths.
+
+    Raises:
+        RuntimeError: If *water_model* is not ``"tip3p"`` or ``"opc3"``.
+    """
+    assert water_model.lower() in ["tip3p", "opc3"], RuntimeError(f"water_model {water_model} must be tip3p or opc3")
 
     os.makedirs(output_dir, exist_ok=True)
     system_gro = os.path.join(output_dir, "system.gro")
@@ -250,7 +358,7 @@ def add_water_ions_counterions(solute_gro: str, solute_top: str, conc: float, so
 
     # step 2.2 add water top
     num_water = _get_num_water(solute_gro, system_gro)
-    systools.include_tip3p_in_top(solute_top, num_water, system_top)
+    systools.include_water_in_top(solute_top, num_water, system_top, water_model=water_model)
 
     # step 2.3 add counter ion and generate ions for given concentration
     # counter ion type should be same as solvent_ions
@@ -279,6 +387,30 @@ def add_water_ions_counterions(solute_gro: str, solute_top: str, conc: float, so
 
 @dataclass
 class SystemBuilderConfig:
+    """Configuration dataclass for MD system building.
+
+    Specifies protein and ligand inputs, solvation settings, box parameters, and
+    output location.  Validation is performed in ``__post_init__``.
+
+    Attributes:
+        protein_structure: Path to protein .gro file (may include cofactors).
+        protein_top: Path to protein .top file.
+        ligand_structures: Paths to ligand/cofactor structure files (.xyz, .sdf).
+        ligand_itps: Paths to ligand/cofactor topology files (.itp).
+        ligand_or_cofactor_identities: Identity labels (``"LIG"`` or ``"COF"``)
+            for each entry in *ligand_structures* / *ligand_itps*.
+        output_dir: Directory where all output files are written.
+        solvent_or_gas: ``"solvent"`` for solvated systems, ``"gas"`` for vacuum.
+        water_model: Water model to use — ``"tip3p"`` or ``"opc3"``.
+        solvent_ions: ``(cation, anion)`` ion types for solvent (e.g., ``("NA", "CL")``).
+        solvent_concentration: Ion concentration in mol/L.
+        move_solute_to_box_center: Whether to center the solute in the box.
+        box_creation_mode: ``"padding"`` or ``"dimension"``.
+        box_padding: Box padding distance in nm (used when *box_creation_mode*
+            is ``"padding"``).
+        box_dimension: Box dimensions ``(x, y, z)`` in nm (used when
+            *box_creation_mode* is ``"dimension"``).
+    """
     # Protein-related inputs
     protein_structure: str = None  # Path to .gro file; can include cofactors
     protein_top: str = None  # Path to .top file for the protein
@@ -294,6 +426,7 @@ class SystemBuilderConfig:
 
     # Solvation/gas settings
     solvent_or_gas: str = None  # "solvent" or "gas"
+    water_model: str = "tip3p"  # "tip3p" or "opc3"
     solvent_ions: Tuple[str, str] = ("NA", "CL")  # Ion types to use in solvent; (cation, anion)
     solvent_concentration: float = 0.0  # Molar concentration of ions; M; mol/L
     move_solute_to_box_center: bool = False
@@ -305,6 +438,14 @@ class SystemBuilderConfig:
 
     @classmethod
     def from_json(cls, json_file: str):
+        """Create a SystemBuilderConfig from a JSON file.
+
+        Args:
+            json_file: Path to a JSON file whose keys match the dataclass fields.
+
+        Returns:
+            A new SystemBuilderConfig instance.
+        """
         assert os.path.exists(json_file)
         with open(json_file, 'r') as f:
             config = json.load(f)
@@ -314,6 +455,7 @@ class SystemBuilderConfig:
         # Normalize strings
         self.solvent_or_gas = self.solvent_or_gas.lower()
         self.box_creation_mode = self.box_creation_mode.lower()
+        self.water_model = self.water_model.lower()
 
         # Validate input
         assert self.protein_structure is not None or self.ligand_structures is not None
@@ -349,6 +491,7 @@ class SystemBuilderConfig:
             assert box_z_len > 10  # nm
 
         if self.solvent_or_gas == "solvent":
+            assert self.water_model in ["tip3p", "opc3"]
             assert isinstance(self.solvent_concentration, float) or isinstance(self.solvent_concentration, int)
             assert self.solvent_concentration >= 0.0
             assert self.solvent_ions[0] in ["LI", "NA", "K", "RB", "CS", "TL", "CU", "AG", "F"]
@@ -358,9 +501,20 @@ class SystemBuilderConfig:
 
 
 def prepare_system(config: SystemBuilderConfig):
-    """
-    system assembly sequence: 
-        always start from ligands, then protein, cofactor, ...
+    """Build a complete MD system from the given configuration.
+
+    Assembles the system in the following order: ligands → protein → cofactors.
+    The workflow is:
+
+        1. Prepare solute gro/top files (protein, ligands, cofactors).
+        2. Set up the simulation box (padding or explicit dimensions).
+        3. Add solvent and ions (if ``solvent_or_gas == "solvent"``).
+        4. Generate an ``atom_ids.json`` index file mapping ligand/protein/cofactor
+           residue names to atom IDs.
+
+    Args:
+        config: A validated SystemBuilderConfig instance specifying all inputs
+            and parameters for system construction.
     """
 
     # Step 0. record input config
@@ -435,8 +589,9 @@ def prepare_system(config: SystemBuilderConfig):
         shutil.copy(solute_top, system_top)
 
     else:
-        system_gro, system_top = add_water_ions_counterions(solute_gro, solute_top, config.solvent_concentration,
-                                                            config.solvent_ions, config.output_dir)
+        system_gro, system_top = add_water_ions_counterions(solute_gro, solute_top, config.water_model,
+                                                            config.solvent_concentration, config.solvent_ions,
+                                                            config.output_dir)
 
     # Step 3. prepare atom id json file
     system_aid = os.path.join(config.output_dir, "atom_ids.json")

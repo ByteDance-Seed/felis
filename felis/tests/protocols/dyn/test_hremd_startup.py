@@ -330,6 +330,7 @@ def test_get_list_of_replicas_uses_each_state_stochastic_seed(monkeypatch):
         gks.append(
             types.SimpleNamespace(
                 ab=types.SimpleNamespace(lambda_schedules=schedules),
+                relocation_mc=types.SimpleNamespace(enable=False),
                 boresch=types.SimpleNamespace(proatoms=None),
                 integrator=types.SimpleNamespace(
                     targetP_bar=1.0 + replica_id,

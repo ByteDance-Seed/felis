@@ -195,6 +195,7 @@ class ABStageExecution_sysB(ABStageExecutionBase):
             f"i:integrator.nsnapshots:{acfg.md_pro_nsnapshots}",
         ]
         # RelocationMC water enhanced sampling is a sysB-only feature.
+        cmd.extend(acfg.backend_tkv())
         cmd.extend(acfg.relocation_mc_tkv())
         cmd.extend([
             "--rextkv",
@@ -310,6 +311,7 @@ class ABStageExecution_sysB_opt_lambdas(ABStageExecutionBase):
                 f"i:integrator.nsnapshots:{self._nsnapshots}",
             ]
             # RelocationMC water enhanced sampling is a sysB-only feature.
+            cmd.extend(acfg.backend_tkv())
             cmd.extend(acfg.relocation_mc_tkv())
             cmd.extend([
                 "--rextkv",

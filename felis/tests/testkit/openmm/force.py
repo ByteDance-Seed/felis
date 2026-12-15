@@ -5,10 +5,16 @@ class Force:
     pass
 
 
+class Discrete1DFunction:
+    pass
+
+
 class MonteCarloBarostat(Force):
 
-    def __init__(self, *args):
-        return
+    def __init__(self, pressure, temperature, frequency=25):
+        self.pressure = pressure
+        self.temperature = temperature
+        self.frequency = frequency
 
 
 class CMMotionRemover:

@@ -162,6 +162,10 @@ class ABStageExecution_sysA(ABStageExecutionBase):
             f"i:integrator.nsnapshots:{acfg.md_sol_nsnapshots}",
             "--rextkv",
         ]
+        # Solvent-leg (sysA) boxes are small (~3 nm) and can violate CuPO's >=3-cell/axis
+        # cell-list minimum at init or under NPT fluctuations; keep sysA on OMM while
+        # preserving LRC and dynamics settings.
+        cmd[cmd.index("--rextkv"):cmd.index("--rextkv")] = acfg.backend_tkv(perturb_nonbonded_backend="omm")
         cmd.extend([f"i:ab.ilam:{vv}" for vv in range(num_lambdas)])
         mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
 
@@ -264,6 +268,8 @@ class ABStageExecution_sysA_opt_lambdas(ABStageExecutionBase):
                 f"i:integrator.nsnapshots:{self._nsnapshots}",
                 "--rextkv",
             ]
+            # Keep solvent-leg (sysA) optimization on OMM for the same small-box reason.
+            cmd[cmd.index("--rextkv"):cmd.index("--rextkv")] = acfg.backend_tkv(perturb_nonbonded_backend="omm")
             cmd.extend([f"i:ab.ilam:{vv}" for vv in range(num_lambdas)])
             mps_cmd = job_context.build_cuda_mps_command(cmd, gpu_id=gpu_ids)
 

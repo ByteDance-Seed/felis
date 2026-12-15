@@ -16,6 +16,7 @@ from felis.configs import GKFilename
 from felis.configs import GKIntegrator
 from felis.configs import GKOpenMM
 from felis.configs import GKPosres
+from felis.configs import GKRelocationMC
 from felis.configs import GlobalKeys
 
 # ---------------------------------------------------------------------------
@@ -56,6 +57,8 @@ def test_default_construction_values():
     # openmm defaults
     assert gk.openmm.platform == "CUDA"
     assert gk.openmm.precision == "mixed"
+    assert gk.openmm.perturb_nonbonded_backend == "omm"
+    assert gk.openmm.perturb_nonbonded_lrc is True
     assert gk.openmm.params_ecosystem == "gromacs"
     assert gk.openmm.checkpoint_interval == 125000
 
@@ -367,3 +370,41 @@ def test_relocation_mc_num_candidate_sites_is_direct_mtm_pool_size(tmp_path: Pat
     for flag in flags:
         gk.update_by_tkv(flag)
     assert gk.relocation_mc.num_candidate_sites == 16384
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"exclude_alchemical_water": False}, "exclude_alchemical_water"),
+        ({"orientations_enabled": False}, "orientations_enabled"),
+        ({"use_cavity_bias": True}, "use_cavity_bias"),
+    ],
+)
+def test_relocation_mc_rejects_settings_incompatible_with_fixed_mtm(overrides, message):
+    with pytest.raises(AssertionError, match=message):
+        GKRelocationMC(enable=True, **overrides)
+
+
+def test_abfe_relocation_mc_tkv_only_emits_supported_settings():
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    flags = ABFEInputConfig(rmc_enable=True).relocation_mc_tkv()
+
+    assert not any("orientations_enabled" in flag for flag in flags)
+    assert not any("use_cavity_bias" in flag for flag in flags)
+    assert not any("exclude_alchemical_water" in flag for flag in flags)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"rmc_exclude_alchemical_water": False}, "rmc_exclude_alchemical_water"),
+        ({"rmc_orientations_enabled": False}, "rmc_orientations_enabled"),
+        ({"rmc_use_cavity_bias": True}, "rmc_use_cavity_bias"),
+    ],
+)
+def test_abfe_relocation_mc_rejects_incompatible_legacy_settings(overrides, message):
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    with pytest.raises(AssertionError, match=message):
+        ABFEInputConfig(rmc_enable=True, **overrides).relocation_mc_tkv()

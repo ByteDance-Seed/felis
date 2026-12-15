@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "felis"
-version = "0.2.0"
+version = "0.3.0rc0"
 description = "FELIS - Free Energy of Ligand-protein InteractionS"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -18,7 +18,7 @@ dependencies = [
     "scipy>=1.12",
     "numexpr",
     "mdanalysis~=2.10",
-    "openmm>=8.5,<8.6",
+    "openmm>=8.3",
     "rdkit~=2024.9",
     "ase~=3.25",
     "gemmi",
