@@ -10,29 +10,44 @@
 set(PERTURB_CUDA_LIBRARY_NAME PerturbNonbondedForceCUDA)
 set(SHARED_CUDA_TARGET ${PERTURB_CUDA_LIBRARY_NAME})
 
-if(NONBONDED_ENABLE_CUPO)
-    set(CUPO_RUNTIME_DIR "$ENV{CUPO_RUNTIME_DIR}" CACHE PATH
-        "CuPO installation/source root (include/ and lib/ or build/), or its build directory")
-    if(NOT TARGET Cupo::Runtime)
-        if(CupoRuntime_DIR OR NOT CUPO_RUNTIME_DIR)
-            find_package(CupoRuntime REQUIRED CONFIG)
-        else()
+set(CUPO_RUNTIME_DIR "$ENV{CUPO_RUNTIME_DIR}" CACHE PATH
+    "CuPO installation/source root (include/ and lib/ or build/), or its build directory")
+if(NOT TARGET Cupo::Runtime)
+    if(CupoRuntime_DIR)
+        find_package(CupoRuntime REQUIRED CONFIG)
+    elseif(CUPO_RUNTIME_DIR)
+        find_path(CUPO_RUNTIME_INCLUDE_DIR cupo/dspace.h
+            PATHS "${CUPO_RUNTIME_DIR}/include" "${CUPO_RUNTIME_DIR}/../include"
+            NO_DEFAULT_PATH REQUIRED)
+        find_library(CUPO_RUNTIME_LIBRARY NAMES cupo
+            PATHS "${CUPO_RUNTIME_DIR}/lib" "${CUPO_RUNTIME_DIR}/lib64"
+                  "${CUPO_RUNTIME_DIR}/build" "${CUPO_RUNTIME_DIR}"
+            NO_DEFAULT_PATH REQUIRED)
+        add_library(Cupo::Runtime SHARED IMPORTED)
+        set_target_properties(Cupo::Runtime PROPERTIES
+            IMPORTED_LOCATION "${CUPO_RUNTIME_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${CUPO_RUNTIME_INCLUDE_DIR}")
+    else()
+        find_package(CupoRuntime QUIET CONFIG)
+        if(NOT TARGET Cupo::Runtime)
             find_path(CUPO_RUNTIME_INCLUDE_DIR cupo/dspace.h
-                PATHS "${CUPO_RUNTIME_DIR}/include" "${CUPO_RUNTIME_DIR}/../include"
-                NO_DEFAULT_PATH REQUIRED)
+                HINTS "${CMAKE_INSTALL_PREFIX}/include" "${OPENMM_DIR}/include")
             find_library(CUPO_RUNTIME_LIBRARY NAMES cupo
-                PATHS "${CUPO_RUNTIME_DIR}/lib" "${CUPO_RUNTIME_DIR}/lib64"
-                      "${CUPO_RUNTIME_DIR}/build" "${CUPO_RUNTIME_DIR}"
-                NO_DEFAULT_PATH REQUIRED)
-            add_library(Cupo::Runtime SHARED IMPORTED)
-            set_target_properties(Cupo::Runtime PROPERTIES
-                IMPORTED_LOCATION "${CUPO_RUNTIME_LIBRARY}"
-                INTERFACE_INCLUDE_DIRECTORIES "${CUPO_RUNTIME_INCLUDE_DIR}")
+                HINTS "${CMAKE_INSTALL_PREFIX}/lib" "${CMAKE_INSTALL_PREFIX}/lib64"
+                      "${OPENMM_DIR}/lib" "${OPENMM_DIR}/lib64")
+            if(CUPO_RUNTIME_INCLUDE_DIR AND CUPO_RUNTIME_LIBRARY)
+                add_library(Cupo::Runtime SHARED IMPORTED)
+                set_target_properties(Cupo::Runtime PROPERTIES
+                    IMPORTED_LOCATION "${CUPO_RUNTIME_LIBRARY}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${CUPO_RUNTIME_INCLUDE_DIR}")
+            endif()
         endif()
     endif()
-    if(NOT TARGET Cupo::Runtime)
-        message(FATAL_ERROR "The CuPO package must provide the Cupo::Runtime target")
-    endif()
+endif()
+if(NOT TARGET Cupo::Runtime)
+    message(FATAL_ERROR
+        "PerturbNonbondedPlugin strictly requires the CuPO runtime (Cupo::Runtime). "
+        "Set -DCUPO_RUNTIME_DIR=<path> or -DCupoRuntime_DIR=<cmake-config-dir>.")
 endif()
 
 set(CUDA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -56,13 +71,10 @@ set_source_files_properties("${CUDA_KERNELS_CPP}" "${CUDA_KERNELS_H}" PROPERTIES
 set(_PERTURB_CUDA_SOURCES
     src/CudaPerturbNonbondedKernels.cpp
     "${CUDA_KERNELS_CPP}" "${CUDA_KERNELS_H}"
-    src/CudaPerturbNonbondedKernelFactory.cpp)
-if(NONBONDED_ENABLE_CUPO)
-    list(APPEND _PERTURB_CUDA_SOURCES
-        src/CudaCupoPerturbNonbondedKernels.cpp
-        src/CupoGraphExecutor.cpp
-        src/CupoChargePreparer.cpp)
-endif()
+    src/CudaPerturbNonbondedKernelFactory.cpp
+    src/CudaCupoPerturbNonbondedKernels.cpp
+    src/CupoGraphExecutor.cpp
+    src/CupoChargePreparer.cpp)
 
 add_library(${SHARED_CUDA_TARGET} SHARED ${_PERTURB_CUDA_SOURCES})
 target_include_directories(${SHARED_CUDA_TARGET} BEFORE PRIVATE
@@ -70,19 +82,16 @@ target_include_directories(${SHARED_CUDA_TARGET} BEFORE PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_BINARY_DIR}/src")
 target_compile_features(${SHARED_CUDA_TARGET} PRIVATE cxx_std_17)
-target_compile_definitions(${SHARED_CUDA_TARGET} PRIVATE OPENMM_BUILDING_SHARED_LIBRARY)
+target_compile_definitions(${SHARED_CUDA_TARGET} PRIVATE
+    OPENMM_BUILDING_SHARED_LIBRARY
+    PERTURB_ENABLE_CUPO)
 target_link_libraries(${SHARED_CUDA_TARGET} PRIVATE
     ${SHARED_PERTURB_TARGET} OpenMM OpenMMCUDA
+    Cupo::Runtime
     CUDA::cudart CUDA::cuda_driver)
 
 set(_PERTURB_INSTALL_RPATH
-    "${_PERTURB_ORIGIN};${_PERTURB_ORIGIN}/..;${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins")
-if(NONBONDED_ENABLE_CUPO)
-    target_compile_definitions(${SHARED_CUDA_TARGET} PRIVATE PERTURB_ENABLE_CUPO)
-    target_link_libraries(${SHARED_CUDA_TARGET} PRIVATE Cupo::Runtime)
-    list(APPEND _PERTURB_INSTALL_RPATH "$<TARGET_FILE_DIR:Cupo::Runtime>")
-endif()
-list(APPEND _PERTURB_INSTALL_RPATH "$<TARGET_FILE_DIR:CUDA::cudart>")
+    "${_PERTURB_ORIGIN};${_PERTURB_ORIGIN}/..;${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR};${OPENMM_DIR}/${CMAKE_INSTALL_LIBDIR}/plugins;$<TARGET_FILE_DIR:Cupo::Runtime>;$<TARGET_FILE_DIR:CUDA::cudart>")
 
 # Installed plugins find their sibling OpenMMCUDA, the API in ../, and the
 # external runtime. Do not propagate link directories automatically: a

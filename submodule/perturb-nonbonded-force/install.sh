@@ -14,7 +14,9 @@ PYTHON_INSTALL_DIR=${PYTHON_INSTALL_DIR:-}
 BUILD_JOBS=${BUILD_JOBS:-}
 BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
 CUDA_TEST_MODE=auto
-ENABLE_CUPO=${NONBONDED_ENABLE_CUPO:-off}
+MIN_CUDA_MAJOR=13
+MIN_CUDA_MINOR=4
+ENABLE_CUPO=${NONBONDED_ENABLE_CUPO:-on}
 CUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR:-}
 BUILD_PYTHON=on
 RUN_TESTS=on
@@ -22,7 +24,9 @@ CMAKE_EXTRA_ARGS=()
 
 usage() {
     cat <<'EOF'
-Build, test, and install the CUDA-required PerturbNonbondedPlugin from source.
+Build, test, and install PerturbNonbondedPlugin from source.
+
+CUDA Toolkit >= 13.4 and a CuPO runtime installation are strictly required.
 
 Usage: ./install.sh [options] [-- extra-cmake-arguments]
 
@@ -37,17 +41,17 @@ Options:
   --jobs N                Number of parallel build jobs.
   --build-type TYPE       CMake build type. Defaults to Release.
   --cuda-tests MODE       Run CUDA tests: auto, on, or off.
-  --enable-cupo           Enable the optional CuPO CUDA backend (requires
-                          CUDA Toolkit >= 13.1 and CuPO runtime).
-  --cupo-runtime-dir PATH CuPO runtime root (implies --enable-cupo).
+  --cupo-runtime-dir PATH CuPO runtime installation root containing include/cupo/dspace.h
+                          and lib/libcupo.so (or set CUPO_RUNTIME_DIR / CupoRuntime_DIR).
+  --enable-cupo           Accepted for compatibility (CuPO is always enabled).
   --no-python             Do not build or install the Python wrapper.
   --skip-tests            Do not run C++ or Python smoke tests.
   -h, --help              Show this help message.
 
 Environment equivalents:
   OPENMM_DIR, CMAKE_INSTALL_PREFIX, BUILD_DIR, PYTHON_EXECUTABLE,
-  PYTHON_INSTALL_DIR, BUILD_JOBS, CMAKE_BUILD_TYPE, NONBONDED_ENABLE_CUPO,
-  and CUPO_RUNTIME_DIR.
+  PYTHON_INSTALL_DIR, BUILD_JOBS, CMAKE_BUILD_TYPE, CUPO_RUNTIME_DIR,
+  and CupoRuntime_DIR.
 EOF
 }
 
@@ -74,6 +78,7 @@ normalize_bool() {
 }
 
 ENABLE_CUPO=$(normalize_bool "${ENABLE_CUPO}")
+[[ "${ENABLE_CUPO}" == on ]] || die "PerturbNonbondedPlugin strictly requires CuPO (NONBONDED_ENABLE_CUPO=on)"
 
 while (($#)); do
     case "$1" in
@@ -86,7 +91,8 @@ while (($#)); do
         --build-type) (($# >= 2)) || die "$1 requires a value"; BUILD_TYPE=$2; shift 2 ;;
         --cuda-tests) (($# >= 2)) || die "$1 requires auto, on, or off"; CUDA_TEST_MODE=$(normalize_mode "$2"); shift 2 ;;
         --enable-cupo) ENABLE_CUPO=on; shift ;;
-        --cupo-runtime-dir) (($# >= 2)) || die "$1 requires a path"; CUPO_RUNTIME_DIR=$2; ENABLE_CUPO=on; shift 2 ;;
+        --disable-cupo) die "PerturbNonbondedPlugin strictly requires CuPO and cannot be built without it" ;;
+        --cupo-runtime-dir) (($# >= 2)) || die "$1 requires a path"; CUPO_RUNTIME_DIR=$2; shift 2 ;;
         --no-python) BUILD_PYTHON=off; shift ;;
         --skip-tests) RUN_TESTS=off; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -127,9 +133,50 @@ if [[ "${BUILD_PYTHON}" == on ]]; then
     fi
 fi
 
-command -v nvcc >/dev/null 2>&1 || die "CUDA is required, but nvcc was not found"
+command -v nvcc >/dev/null 2>&1 || die "CUDA >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR} is required, but nvcc was not found"
+NVCC_RELEASE=$(nvcc --version | sed -nE 's/.*release ([0-9]+\.[0-9]+).*/\1/p' | head -n 1)
+[[ -n "${NVCC_RELEASE}" ]] || die "could not determine CUDA version from nvcc --version"
+NVCC_MAJOR=${NVCC_RELEASE%%.*}
+NVCC_MINOR=${NVCC_RELEASE#*.}
+if (( NVCC_MAJOR < MIN_CUDA_MAJOR || (NVCC_MAJOR == MIN_CUDA_MAJOR && NVCC_MINOR < MIN_CUDA_MINOR) )); then
+    die "CUDA Toolkit >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR} is required, but found nvcc ${NVCC_RELEASE}"
+fi
 [[ -f "${OPENMM_DIR}/lib/plugins/libOpenMMCUDA.so" ]] || \
     die "CUDA is required, but ${OPENMM_DIR}/lib/plugins/libOpenMMCUDA.so was not found"
+
+has_cupo_runtime() {
+    local root=$1
+    local has_inc=0
+    local has_lib=0
+    [[ -f "${root}/include/cupo/dspace.h" || -f "${root}/../include/cupo/dspace.h" ]] && has_inc=1
+    for libdir in "${root}/lib" "${root}/lib64" "${root}/build" "${root}"; do
+        if [[ -f "${libdir}/libcupo.so" || -f "${libdir}/libcupo.dylib" ]]; then
+            has_lib=1
+            break
+        fi
+    done
+    (( has_inc == 1 && has_lib == 1 ))
+}
+
+if [[ -z "${CUPO_RUNTIME_DIR}" && -z "${CupoRuntime_DIR:-}" ]]; then
+    for candidate in "${INSTALL_PREFIX}" "${OPENMM_DIR}"; do
+        if has_cupo_runtime "${candidate}"; then
+            CUPO_RUNTIME_DIR=${candidate}
+            break
+        fi
+    done
+fi
+if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
+    has_cupo_runtime "${CUPO_RUNTIME_DIR}" || \
+        die "CuPO runtime is required, but cupo/dspace.h and libcupo were not found under ${CUPO_RUNTIME_DIR}"
+elif [[ -z "${CupoRuntime_DIR:-}" ]]; then
+    die "CuPO runtime is strictly required; pass --cupo-runtime-dir PATH or set CUPO_RUNTIME_DIR / CupoRuntime_DIR"
+fi
+
+if [[ "${RUN_TESTS}" == on && "${BUILD_PYTHON}" == on ]]; then
+    "${PYTHON_EXECUTABLE}" -c "import pytest" >/dev/null 2>&1 || \
+        die "pytest is required in ${PYTHON_EXECUTABLE} to run Python plugin tests; install pytest or pass --skip-tests"
+fi
 
 CUDA_TEST_VALUE=OFF
 if [[ "${RUN_TESTS}" == on && "${CUDA_TEST_MODE}" != off ]]; then
@@ -151,12 +198,16 @@ CMAKE_ARGS=(
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}"
     -DOPENMM_DIR="${OPENMM_DIR}"
-    -DNONBONDED_ENABLE_CUPO="$([[ "${ENABLE_CUPO}" == on ]] && echo ON || echo OFF)"
+    -DNONBONDED_BUILD_CUDA_LIB=ON
+    -DNONBONDED_ENABLE_CUPO=ON
     -DBUILD_TESTING="$([[ "${RUN_TESTS}" == on ]] && echo ON || echo OFF)"
     -DNONBONDED_BUILD_PYTHON_WRAPPERS="$([[ "${BUILD_PYTHON}" == on ]] && echo ON || echo OFF)"
 )
 if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
     CMAKE_ARGS+=("-DCUPO_RUNTIME_DIR=${CUPO_RUNTIME_DIR}")
+fi
+if [[ -n "${CupoRuntime_DIR:-}" ]]; then
+    CMAKE_ARGS+=("-DCupoRuntime_DIR=${CupoRuntime_DIR}")
 fi
 if [[ "${BUILD_PYTHON}" == on ]]; then
     CMAKE_ARGS+=(
@@ -173,8 +224,8 @@ echo "  OpenMM:      ${OPENMM_DIR}"
 echo "  Prefix:      ${INSTALL_PREFIX}"
 echo "  Build:       ${BUILD_DIR}"
 echo "  Python:      ${BUILD_PYTHON}"
-echo "  CUDA build:  required"
-echo "  CuPO:        ${ENABLE_CUPO}"
+echo "  CUDA build:  required (nvcc ${NVCC_RELEASE} >= ${MIN_CUDA_MAJOR}.${MIN_CUDA_MINOR})"
+echo "  CuPO:        required (${CUPO_RUNTIME_DIR:-${CupoRuntime_DIR}})"
 echo "  CUDA tests:  ${CUDA_TEST_VALUE}"
 
 cmake "${CMAKE_ARGS[@]}"
@@ -194,7 +245,7 @@ if [[ "${RUN_TESTS}" == on && "${BUILD_PYTHON}" == on ]]; then
     export PERTURB_NONBONDED_SMOKE_LOAD_CUDA="$([[ "${CUDA_TEST_VALUE}" == ON ]] && echo 1 || echo 0)"
     EXTRA_LIB_DIRS="${INSTALL_PREFIX}/lib:${INSTALL_PREFIX}/lib/plugins:${OPENMM_DIR}/lib:${OPENMM_DIR}/lib/plugins"
     if [[ -n "${CUPO_RUNTIME_DIR}" ]]; then
-        EXTRA_LIB_DIRS="${EXTRA_LIB_DIRS}:${CUPO_RUNTIME_DIR}/lib:${CUPO_RUNTIME_DIR}/lib64"
+        EXTRA_LIB_DIRS="${EXTRA_LIB_DIRS}:${CUPO_RUNTIME_DIR}/lib:${CUPO_RUNTIME_DIR}/lib64:${CUPO_RUNTIME_DIR}/build:${CUPO_RUNTIME_DIR}"
     fi
     if [[ "$(uname -s)" == Darwin ]]; then
         export DYLD_LIBRARY_PATH="${EXTRA_LIB_DIRS}:${DYLD_LIBRARY_PATH:-}"

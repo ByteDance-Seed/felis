@@ -10,9 +10,8 @@
 #   - rmc_enable: true                      (sysB buried-water RelocationMC)
 #   - rmc_use_omm_shadow_context: false     (native OMM RMC, no shadow needed)
 #
-# Use this recipe on CUDA 12 / OpenMM-native environments (e.g. felis-cu12 or
-# ai.science.felis) where CuPO-enabled plugins or nv_openmm_plugin are not
-# installed, or when you want a stock-OpenMM reference Hamiltonian.
+# Use this recipe on OpenMM-native environments where nv_openmm_plugin is not
+# used, or when you want a stock-OpenMM reference Hamiltonian.
 # For the default CuPO + NVIDIA dynamics recipe, see recipes/default_abfe.yaml.
 #
 # Usage:

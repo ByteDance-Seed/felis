@@ -82,10 +82,10 @@ original PME and CuPO Prolate, including documented background/correction
 conventions, remain intentional; the API switch does not make their numerical
 approximations identical. No whole-step MD graph support is added by this change.
 
-When built with `-DNONBONDED_ENABLE_CUPO=ON` (the default), the dual-backend
-CUDA plugin requires a matching CuPO runtime library (ABI27 or ABI32) to build
-and load, including when selecting OMM. For a CuPO-free OMM-only CUDA build
-(compatible with CUDA 12.x), configure with `-DNONBONDED_ENABLE_CUPO=OFF`.
+The dual-backend CUDA plugin strictly requires CUDA Toolkit `>= 13.4` and a
+matching CuPO runtime library (`NONBONDED_ENABLE_CUPO=ON`) to build and load,
+including when selecting the OMM backend at runtime. Building without CuPO
+(`-DNONBONDED_ENABLE_CUPO=OFF`) is rejected at CMake configure time.
 CuPO binaries remain external and are not committed to this repository.
 
 ### FELIS migration

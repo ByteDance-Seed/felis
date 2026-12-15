@@ -45,15 +45,11 @@ Build against OpenMM 8.5.1 and SWIG 4.1.0 from the `main` branch. Main already
 contains the typed `OpenMM::Context` SWIG declarations; this patch preserves that
 interface without changing it.
 
-Install the matching core, Reference, OMM CUDA implementation and Python wrapper
-into a **new prefix**. Main has a different public API from the old dockerfile
-build: do not mix its wrapper or Reference library with that build's core/CUDA.
-Explicitly configure `-DNONBONDED_ENABLE_CUPO=OFF` and
-`-DNONBONDED_BUILD_CUDA_LIB=ON`; the existing OMM backend is selected by default.
-No CuPO SDK/runtime is needed. This patch does not change CUDA source code.
+Install the matching core, Reference, CUDA (OMM + CuPO) implementation, and
+Python wrapper into a **new prefix** with CUDA Toolkit `>= 13.4` and the CuPO
+runtime (`-DCUPO_RUNTIME_DIR=/path/to/cupo`). Do not mix headers, wrappers, or
+Reference/CUDA libraries from different plugin versions. The OMM backend remains
+the default per-Force backend at runtime while both OMM and CuPO are compiled in.
 
-Select the isolated prefix using `OPENMM_PLUGIN_DIR`, `PYTHONPATH` and
-`LD_LIBRARY_PATH` before importing OpenMM. Record the main base commit, patch,
-loaded paths and binary hashes in the build manifest. Keep every original
-prebuilt package and image unchanged. The previous dockerfile-based overlay's
-validation is historical evidence only, not validation of this main-based port.
+Select the isolated prefix using `OPENMM_PLUGIN_DIR`, `PYTHONPATH`, and
+`LD_LIBRARY_PATH` before importing OpenMM.

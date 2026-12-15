@@ -4,13 +4,13 @@ For ordinary MD with the **native NV CuPO NonbondedForce**, see
 [Native CuPO vanilla MD](cupo_native_vanilla.md). That is a separate vanilla-only
 backend, not native alchemical/HREMD support.
 
-The default FELIS Perturb backend is `omm`.
-Select the optional CuPO backend with
-`openmm.perturb_nonbonded_backend: cupo`. To use this backend, compile and
-install `submodule/perturb-nonbonded-force` with CuPO enabled
-(`--enable-cupo --cupo-runtime-dir <path>`, or `-DNONBONDED_ENABLE_CUPO=ON`)
-against a matching OpenMM installation, CUDA >= 13.1 toolkit, and CuPO runtime
-libraries **before** creating a CUDA Context.
+The low-level `GlobalKeys` default Perturb backend is `omm`, while top-level
+ABFE v2 defaults (`ABFEInputConfig` / `recipes/default_abfe.toml`) use
+`perturb_nonbonded_backend: cupo`. Both `submodule/perturb-nonbonded-force` and
+`submodule/openmm-relocationmc-plugin` strictly require CUDA Toolkit `>= 13.4`
+and a matching CuPO runtime (`--cupo-runtime-dir <path>`) at build and load
+time, and compile both `OMM` and `CuPO` backends into the plugin **before**
+creating a CUDA Context.
 
 ## RelocationMC and Hamiltonian settings
 

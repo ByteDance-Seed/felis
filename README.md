@@ -34,23 +34,25 @@ Felis (Free Energy of Ligand-protein InteractionS) is a source-available toolkit
 ## Getting started
 ### Prerequisites
 * Python version >= 3.11, < 3.13
-* CUDA Toolkit >= 12.2 (`>= 13.1` when building the optional CuPO backend)
+* CUDA Toolkit >= 13.4
 * OpenMM >= 8.3
-* CMake, a C++ compiler, SWIG, and NVIDIA `nvcc`
+* CuPO runtime (required by both `PerturbNonbondedPlugin` and `RelocationMCPlugin`) and `nv_openmm_plugin` (required when `dynamics_backend: nvidia`)
+* CMake, a C++ compiler, SWIG, NVIDIA `nvcc` (`>= 13.4`), and `pytest` (for running plugin/FELIS test suites)
 
 ### Release compatibility
 
 | Component | Version |
 | --- | --- |
 | FELIS | 0.3.0rc0 |
-| PerturbNonbondedPlugin | 0.2.0 |
-| RelocationMCPlugin | 0.2.0 |
+| PerturbNonbondedPlugin | 0.2.0 (CuPO required) |
+| RelocationMCPlugin | 0.2.0 (CuPO required) |
 | OpenMM | >= 8.3 |
-| CUDA Toolkit | >= 12.2 (`>= 13.1` for optional CuPO) |
+| CUDA Toolkit | >= 13.4 |
+| CuPO Runtime | Required by both plugins |
 
-The native plugins use OpenMM CUDA implementation APIs and must be compiled
-against the installed OpenMM version. This release was validated with OpenMM
-8.4/8.5 and CUDA Toolkit 12.2/13.1 on NVIDIA GPUs.
+The native plugins use OpenMM CUDA implementation APIs and the CuPO runtime and
+must be compiled against the installed OpenMM version, CUDA Toolkit `>= 13.4`,
+and CuPO runtime.
 
 ### Dependencies
 
@@ -59,40 +61,44 @@ against the installed OpenMM version. This release was validated with OpenMM
 You can install OpenMM using `conda`:
 
 ```bash
-conda install -c conda-forge "openmm>=8.3" "cuda-version=12.2"
+conda install -c conda-forge "openmm>=8.3" "cuda-version=13.4"
 ```
 
 **Custom OpenMM plugins**
 
 Build the plugins from the repository root after activating the Python
-environment that contains OpenMM. `PerturbNonbondedPlugin` must be compiled and
-installed first:
+environment that contains OpenMM, CUDA Toolkit `>= 13.4`, and the CuPO runtime.
+`PerturbNonbondedPlugin` must be compiled and installed first:
 
 ```bash
 ./submodule/perturb-nonbonded-force/install.sh \
   --python "$(command -v python)" \
   --openmm-dir "$CONDA_PREFIX" \
+  --cupo-runtime-dir "$CUPO_RUNTIME_DIR" \
   --prefix "$CONDA_PREFIX" \
   --build-dir "$PWD/build/perturb-nonbonded" \
   --cuda-tests on
 ```
 
-The installer configures CMake, compiles the Reference and CUDA kernels and
-Python wrapper, runs `ctest`, installs into the selected OpenMM environment, and
-runs a Python loading test. Verify the installed module explicitly:
+The installer configures CMake, compiles the Reference and CUDA (OMM + CuPO)
+kernels and Python wrapper, runs `ctest`, installs into the selected OpenMM
+environment, and runs a Python loading test (including a CuPO CUDA smoke test).
+Verify the installed module explicitly:
 
 ```bash
 python -m PerturbNonbondedPlugin.testPluginInstallation
 ```
 
-`RelocationMCPlugin` is required only when `rmc_enable: true`. It links against
-the installed PerturbNonbondedPlugin, so compile and install it second:
+`RelocationMCPlugin` is required when `rmc_enable: true` (enabled by default in
+ABFE v2 recipes). It strictly depends on the installed CuPO-enabled
+`PerturbNonbondedPlugin` and CuPO runtime, so compile and install it second:
 
 ```bash
 ./submodule/openmm-relocationmc-plugin/install.sh \
   --python "$(command -v python)" \
   --openmm-dir "$CONDA_PREFIX" \
   --perturb-prefix "$CONDA_PREFIX" \
+  --cupo-runtime-dir "$CUPO_RUNTIME_DIR" \
   --prefix "$CONDA_PREFIX" \
   --build-dir "$PWD/build/relocationmc" \
   --cuda-tests on
@@ -104,15 +110,13 @@ Verify the second plugin:
 python -m RelocationMCPlugin.testPluginInstallation
 ```
 
-Both builds require CUDA and write native libraries into
-`$CONDA_PREFIX/lib/plugins`. Their installers fail early if `nvcc`, OpenMMCUDA,
-or the required PerturbNonbonded headers and libraries are unavailable. In a
+Both builds strictly require CUDA Toolkit `>= 13.4` and the CuPO runtime and
+write native libraries into `$CONDA_PREFIX/lib/plugins`. Their installers fail
+early if `nvcc` (`>= 13.4`), OpenMMCUDA, the CuPO runtime, or the required
+CuPO-enabled PerturbNonbonded headers and libraries are unavailable. In a
 driverless build image, replace `--cuda-tests on` with `--cuda-tests auto`; CUDA
-compilation remains mandatory. To compile `PerturbNonbondedPlugin` with the
-optional CuPO backend alongside the default OMM backend, pass
-`--enable-cupo --cupo-runtime-dir <path>` (requires CUDA Toolkit `>= 13.1` and
-a compatible CuPO runtime). Run either installer with `--help` for all build
-and installation options.
+and CuPO compilation remain mandatory. Run either installer with `--help` for
+all build and installation options.
 
 For optional backend configuration (CuPO Perturb HREMD, native CuPO vanilla MD,
 NVIDIA dynamics, and RelocationMC OMM shadow mode), see the guides under
@@ -171,10 +175,11 @@ bash run.sh
 ```
 
 The script prepares input files from `pl_bfe_dataset` and runs the full ABFE workflow.
-The example configuration enables RelocationMC by default (`rmc_enable: true`),
-which applies only to the protein/sysB leg and requires `RelocationMCPlugin`
-to be installed (set `rmc_enable: false` to run without it). For stock OpenMM /
-CUDA 12 environments without CuPO or NVIDIA dynamics, use
+The example configuration uses the default CuPO + NVIDIA dynamics backend and
+enables RelocationMC by default (`rmc_enable: true`), which applies only to the
+protein/sysB leg and requires `RelocationMCPlugin` and `nv_openmm_plugin` to be
+installed (set `rmc_enable: false` to run without RelocationMC). To run against
+the stock OpenMM reference Hamiltonian instead of CuPO/NVIDIA dynamics, use
 `recipes/openmm_native_abfe.toml` (or set `perturb_nonbonded_backend: omm`,
 `dynamics_backend: openmm`, `rmc_use_omm_shadow_context: false`).
 

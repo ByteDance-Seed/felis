@@ -7,7 +7,8 @@ accepted molecule's coordinates and consistently rotates its internal velocity
 field; particle count and force-field parameters remain unchanged.
 
 Current release: `0.2.0`. Supported release stack: OpenMM `>=8.3`,
-CUDA Toolkit `>=12.2`, and PerturbNonbondedPlugin `0.2.0`.
+CUDA Toolkit `>=13.4`, CuPO runtime, and CuPO-enabled PerturbNonbondedPlugin `0.2.0`
+(all strictly required).
 
 Unless a source file states otherwise, this plugin is licensed under the
 Creative Commons Attribution-NonCommercial 4.0 International License
@@ -69,7 +70,7 @@ reinitialization.
 
 ### Explicit OMM shadow mode for CuPO parents
 
-When the parent `PerturbNonbondedForce` uses the optional CuPO backend, direct
+When the parent `PerturbNonbondedForce` uses the CuPO backend, direct
 RelocationMC queries are rejected unless `setUseOMMShadowContext(true)` is set
 explicitly before Context creation. Shadow mode maintains a persistent OMM/PME
 query-only Context and uses ONLY OMM acceptance without an extra CuPO acceptance
@@ -159,27 +160,32 @@ python python/example_relocationmc_simulation.py \
 
 ## Building and installing
 
-CUDA is required. Install PerturbNonbondedPlugin first, then run the
-RelocationMC source installer. Before configuring a build, it verifies the
-installed PerturbNonbonded public and internal headers, core library, CUDA
-plugin, and native shared-library dependencies:
+CUDA Toolkit `>=13.4`, a CuPO runtime, and a CuPO-enabled
+`PerturbNonbondedPlugin` installation are strictly required. Install
+`PerturbNonbondedPlugin` first, then run the RelocationMC source installer.
+Before configuring a build, it verifies `nvcc >= 13.4`, the CuPO runtime,
+installed PerturbNonbonded public/internal headers and CuPO build config
+(`PERTURB_NONBONDED_CUPO_ENABLED 1`), core library, CUDA plugin linked against
+`libcupo`, and native shared-library dependencies:
 
 ```bash
-../perturb-nonbonded-force/install.sh
-./install.sh
+../perturb-nonbonded-force/install.sh --cupo-runtime-dir /path/to/cupo
+./install.sh --cupo-runtime-dir /path/to/cupo
 ```
 
 Use `./install.sh --help` for custom prefixes, build directories, Python
 locations, and explicit CUDA-test control. RelocationMC currently has only a
-CUDA execution backend, so configuration and installation fail rather than
-creating a nonfunctional CPU-only installation when CUDA is unavailable.
+CUDA execution backend and strictly requires CuPO, so configuration and
+installation fail early whenever CUDA `>=13.4`, CuPO, or a CuPO-enabled
+PerturbNonbondedPlugin is unavailable.
 
 For a manual build against installed dependencies:
 
 ```bash
 cmake -S . -B build \
   -DOPENMM_DIR=/path/to/openmm \
-  -DPERTURB_NONBONDED_INSTALL_DIR=/path/to/perturb-prefix
+  -DPERTURB_NONBONDED_INSTALL_DIR=/path/to/perturb-prefix \
+  -DCUPO_RUNTIME_DIR=/path/to/cupo
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 cmake --install build

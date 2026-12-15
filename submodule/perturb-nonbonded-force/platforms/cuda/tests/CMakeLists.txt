@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 # Public-behavior tests for explicit CuPO selection and dual-backend dispatch.
-if(NONBONDED_ENABLE_CUPO)
-    add_executable(TestCudaBackendSelection TestCudaBackendSelection.cpp)
-    target_link_libraries(TestCudaBackendSelection PRIVATE
-        ${SHARED_CUDA_TARGET} ${SHARED_PERTURB_TARGET} OpenMM OpenMMCUDA)
-    foreach(precision single mixed)
-        add_test(NAME TestCudaBackendSelection_${precision} COMMAND TestCudaBackendSelection ${precision})
-        set_tests_properties(TestCudaBackendSelection_${precision} PROPERTIES
-            LABELS "CUDA;backend" ENVIRONMENT "PERTURB_CUPO_SPLITTING=ewald")
-    endforeach()
-endif()
+add_executable(TestCudaBackendSelection TestCudaBackendSelection.cpp)
+target_link_libraries(TestCudaBackendSelection PRIVATE
+    ${SHARED_CUDA_TARGET} ${SHARED_PERTURB_TARGET} OpenMM OpenMMCUDA)
+foreach(precision single mixed)
+    add_test(NAME TestCudaBackendSelection_${precision} COMMAND TestCudaBackendSelection ${precision})
+    set_tests_properties(TestCudaBackendSelection_${precision} PROPERTIES
+        LABELS "CUDA;backend" ENVIRONMENT "PERTURB_CUPO_SPLITTING=ewald")
+endforeach()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TestCupoPerturbModel.cpp")
     add_executable(TestCupoPerturbModel TestCupoPerturbModel.cpp)
@@ -53,7 +51,7 @@ foreach(precision single mixed double)
     set_tests_properties(TestCudaPerturbNonbondedForce_${precision} PROPERTIES LABELS "CUDA;OMM;queries")
 endforeach()
 
-if(NONBONDED_ENABLE_CUPO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TestCudaCupoPerturbNonbondedForce.cpp")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TestCudaCupoPerturbNonbondedForce.cpp")
     add_executable(TestCudaCupoPerturbNonbondedForce
         TestCudaCupoPerturbNonbondedForce.cpp)
     target_include_directories(TestCudaCupoPerturbNonbondedForce PRIVATE

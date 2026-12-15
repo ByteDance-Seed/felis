@@ -28,6 +28,9 @@ if failures:
 force = PerturbNonbondedForce()
 if force.getBackend() != PerturbNonbondedForce.OMM:
     raise RuntimeError("PerturbNonbondedForce did not default to the OMM backend")
+force.setBackend(PerturbNonbondedForce.CuPO)
+if force.getBackend() != PerturbNonbondedForce.CuPO:
+    raise RuntimeError("PerturbNonbondedForce did not retain the CuPO backend")
 force.setBackend(PerturbNonbondedForce.OMM)
 force.addGlobalParameter("lambdaA_charge", 1.0)
 force.addGlobalParameter("lambdaB_charge", 0.0)
@@ -50,5 +53,43 @@ context.setPositions([openmm.Vec3(0.0, 0.0, 0.0), openmm.Vec3(0.5, 0.0, 0.0)]*un
 energy = context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
 if not math.isfinite(energy):
     raise RuntimeError("PerturbNonbonded installation smoke test produced nonfinite energy")
+
+if load_cuda_plugin:
+    cupo_force = PerturbNonbondedForce()
+    cupo_force.setBackend(PerturbNonbondedForce.CuPO)
+    cupo_force.setNonbondedMethod(PerturbNonbondedForce.PME)
+    cupo_force.setCutoffDistance(0.8)
+    cupo_force.setUseDispersionCorrection(False)
+    cupo_force.setExceptionsUsePeriodicBoundaryConditions(True)
+    for name, value in (
+        ("lambdaA_charge", 1.0),
+        ("lambdaB_charge", 0.0),
+        ("lambdaC_charge", 0.0),
+        ("rest2_scale", 1.0),
+        ("lambdaA_vdw", 1.0),
+        ("lambdaB_vdw", 0.0),
+    ):
+        cupo_force.addGlobalParameter(name, value)
+    cupo_force.addParticle(0.5, 0.30, 0.20, 0.0, 0.30, 0.0, True, False)
+    cupo_force.addParticle(-0.5, 0.30, 0.20, 0.0, 0.30, 0.0, True, False)
+    cupo_system = openmm.System()
+    cupo_system.setDefaultPeriodicBoxVectors(
+        openmm.Vec3(3.2, 0.0, 0.0),
+        openmm.Vec3(0.0, 3.2, 0.0),
+        openmm.Vec3(0.0, 0.0, 3.2),
+    )
+    cupo_system.addParticle(12.0)
+    cupo_system.addParticle(12.0)
+    cupo_system.addForce(cupo_force)
+    cupo_context = openmm.Context(
+        cupo_system,
+        openmm.VerletIntegrator(0.001),
+        openmm.Platform.getPlatformByName("CUDA"),
+        {"Precision": "mixed"},
+    )
+    cupo_context.setPositions([openmm.Vec3(0.0, 0.0, 0.0), openmm.Vec3(0.35, 0.0, 0.0)]*unit.nanometer)
+    cupo_energy = cupo_context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+    if not math.isfinite(cupo_energy):
+        raise RuntimeError("PerturbNonbonded CuPO CUDA smoke test produced nonfinite energy")
 
 print("PerturbNonbondedPlugin", PerturbNonbondedPlugin.__version__, "installation test passed on", platform_name)
