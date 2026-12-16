@@ -2,7 +2,7 @@
 # FELIS OpenMM-Native Compatible ABFE Recipe (ABFE v2 / Stock OpenMM CUDA)
 # =============================================================================
 #
-# Full-parameter ABFE v2 recipe (all 83 ABFEInputConfig keys) configured for
+# Full-parameter ABFE v2 recipe (all active ABFEInputConfig YAML keys) configured for
 # stock OpenMM CUDA execution without NVIDIA CuPO or nv_openmm_plugin:
 #   - perturb_nonbonded_backend: "omm"      (standard OpenMM CUDA Perturb)
 #   - perturb_nonbonded_lrc: true           (analytical endpoint-tail LRC on)
@@ -79,6 +79,13 @@ stages: ["all"]
 # e.g. ["HDF5_USE_FILE_LOCKING:FALSE"]. Default [] inherits the current shell
 # environment unchanged.
 env_list: []
+
+# Optional TSS production sampling; 0 preserves the default HREMD workflow.
+# TSS requires rmc_enable and rmc_use_omm_shadow_context to be false.
+tss_enable: 0
+# Coordinate-invariant estimation in the water and protein legs, respectively.
+tss_sol_coord_invariant: 0
+tss_pro_coord_invariant: 1
 
 
 # -----------------------------------------------------------------------------

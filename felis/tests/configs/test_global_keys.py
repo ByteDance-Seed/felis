@@ -17,6 +17,7 @@ from felis.configs import GKIntegrator
 from felis.configs import GKOpenMM
 from felis.configs import GKPosres
 from felis.configs import GKRelocationMC
+from felis.configs import GKTss
 from felis.configs import GlobalKeys
 
 # ---------------------------------------------------------------------------
@@ -25,7 +26,7 @@ from felis.configs import GlobalKeys
 
 
 def test_default_construction_types():
-    """Verify all 7 sub-dataclasses are initialized with correct types."""
+    """Verify all 9 sub-dataclasses are initialized with correct public types."""
     gk = GlobalKeys()
 
     assert isinstance(gk.dir, GKDir)
@@ -35,6 +36,8 @@ def test_default_construction_types():
     assert isinstance(gk.boresch, GKBoresch)
     assert isinstance(gk.ab, GKAB)
     assert isinstance(gk.openmm, GKOpenMM)
+    assert isinstance(gk.tss, GKTss)
+    assert isinstance(gk.relocation_mc, GKRelocationMC)
 
 
 def test_default_construction_values():
@@ -345,6 +348,56 @@ def test_error_invalid_cfg_field_name(tmp_path: Path):
     gk = GlobalKeys()
     with pytest.raises(AssertionError):
         gk.update_by_cfg(str(cfg_path))
+
+
+# ---------------------------------------------------------------------------
+# 8. TSS window validation
+# ---------------------------------------------------------------------------
+
+
+def test_tss_windows_are_sorted_and_indexed():
+    tss = GKTss(windows=[[1, 0], [2, 1]], nreplicas=1, nworkers=1)
+
+    assert tss.windows == [[0, 1], [1, 2]]
+    assert tss.K == 3
+    assert tss.J == 2
+    assert tss.wink == [[0], [0, 1], [1]]
+
+
+@pytest.mark.parametrize(
+    ("windows", "message"),
+    [
+        (1, "windows must be a sequence"),
+        ([], "at least one window"),
+        ([1], "window 0 must be a sequence"),
+        ([[]], "must not be empty"),
+        ([[0]], "at least two rungs"),
+        ([[0, 1.0]], "rungs must be integers"),
+        ([[0, True]], "rungs must be integers"),
+        ([[0, 0]], "duplicate rungs"),
+        ([[0, 2]], "strictly consecutive"),
+        ([[1, 2]], "global rungs"),
+        ([[0, 1], [3, 4]], "global rungs"),
+    ],
+)
+def test_tss_rejects_invalid_windows(windows, message):
+    with pytest.raises(ValueError, match=message):
+        GKTss(windows=windows)
+
+
+@pytest.mark.parametrize("n_lambdas", [24, 32, 80, 96])
+def test_tss_recipe_windows_pass_validation(n_lambdas):
+    from felis.protocols.abfe_v2.recipes import get_tss_configs
+
+    recipe = get_tss_configs(tss_enable=1, tss_nlambdas=n_lambdas, tss_coord_invariant=1)
+    tss = GKTss(**recipe["tss"])
+
+    assert tss.K == n_lambdas
+
+
+# ---------------------------------------------------------------------------
+# 9. RelocationMC configuration
+# ---------------------------------------------------------------------------
 
 
 def test_relocation_mc_num_candidate_sites_is_direct_mtm_pool_size(tmp_path: Path):

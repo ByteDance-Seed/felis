@@ -145,6 +145,13 @@ class ABStageExecution_sysA(ABStageExecutionBase):
         )
 
         num_lambdas = len(sysA_lam)
+        if acfg.tss_enable:
+            from felis.protocols.tss.stage_sysA import run_sysA
+
+            run_sysA(acfg, job_context, sdf_abs=sdf_abs, num_lambdas=num_lambdas)
+            job_context.write_stage_done(stage, {"n_cuda_devices": n_cuda_devices})
+            return
+
         cmd = [
             "python3",
             "-m",

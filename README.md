@@ -178,10 +178,33 @@ The script prepares input files from `pl_bfe_dataset` and runs the full ABFE wor
 The example configuration uses the default CuPO + NVIDIA dynamics backend and
 enables RelocationMC by default (`rmc_enable: true`), which applies only to the
 protein/sysB leg and requires `RelocationMCPlugin` and `nv_openmm_plugin` to be
-installed (set `rmc_enable: false` to run without RelocationMC). To run against
-the stock OpenMM reference Hamiltonian instead of CuPO/NVIDIA dynamics, use
+installed (set `rmc_enable: false` and `rmc_use_omm_shadow_context: false` to
+run without RelocationMC). To run against the stock OpenMM reference
+Hamiltonian instead of CuPO/NVIDIA dynamics, use
 `recipes/openmm_native_abfe.toml` (or set `perturb_nonbonded_backend: omm`,
 `dynamics_backend: openmm`, `rmc_use_omm_shadow_context: false`).
+
+### TSS checkpoint and resume settings
+
+Set `tss_enable: 1` to use TSS for the ABFE production legs; keep
+`rmc_enable: false` and `rmc_use_omm_shadow_context: false` because TSS with
+RelocationMC is not supported.
+`md_checkpoint_interval` remains a number of **MD steps**, just as for HREMD.
+TSS validates that it is a positive multiple of `md_traj_interval` and derives
+the update cadence internally. For example, `125000` checkpoint steps and
+`2500` steps per update mean a checkpoint every `50` updates. Do not put `50`
+in the checkpoint setting. The configured DCD interval uses the same MD-step
+units.
+
+For direct TSS runs, use `openmm.checkpoint_interval` and `openmm.resume` in
+the simulation config. With `resume: false`, existing database, replica
+checkpoint or trajectory output for the selected directory/stem causes an
+error; TSS does not delete it or resume it silently. Checkpoint compatibility
+metadata now uses version 2; legacy version-1 records are rejected rather
+than reinterpreted with the new interval units.
+
+See [the TSS configuration example](examples/tss/README.md) for equivalent
+`--cfg` and `--tkv` settings, resume behavior and legacy-checkpoint handling.
 
 ## License
 - FELIS-owned code and documentation are licensed under the [Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/), except where a file or directory states otherwise.

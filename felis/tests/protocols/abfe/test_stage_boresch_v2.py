@@ -78,6 +78,42 @@ def test_abfe_config_rejects_checkpoint_shorter_than_boresch_hremd_interval(
         acfg.check()
 
 
+def test_abfe_config_rejects_unaligned_tss_checkpoint_interval(tmp_path):
+    import pytest
+
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    acfg = ABFEInputConfig(
+        outdir=str(tmp_path),
+        md_exchange_interval=100,
+        md_traj_interval=600,
+        md_checkpoint_interval=1000,
+        boresch_sampling_protocol="long_npt",
+        tss_enable=1,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="md_checkpoint_interval must be a multiple of md_traj_interval when TSS is enabled",
+    ):
+        acfg.check()
+
+
+def test_abfe_config_allows_unaligned_checkpoint_interval_without_tss(tmp_path):
+    from felis.protocols.abfe.config_types import ABFEInputConfig
+
+    acfg = ABFEInputConfig(
+        outdir=str(tmp_path),
+        md_exchange_interval=100,
+        md_traj_interval=600,
+        md_checkpoint_interval=1000,
+        boresch_sampling_protocol="long_npt",
+        tss_enable=0,
+    )
+
+    acfg.check()
+
+
 def _make_boresch_stage(tmp_path, monkeypatch, protocol, discard=7):
     from felis.protocols.abfe.config_types import ABFEInputConfig
     from felis.protocols.abfe.config_types import ABStage
