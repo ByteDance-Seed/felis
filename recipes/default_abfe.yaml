@@ -84,6 +84,13 @@ stages: ["all"]
 # environment unchanged.
 env_list: []
 
+# Optional TSS production sampling; 0 preserves the default HREMD workflow.
+# TSS requires rmc_enable and rmc_use_omm_shadow_context to be false.
+tss_enable: 0
+# Coordinate-invariant estimation in the water and protein legs, respectively.
+tss_sol_coord_invariant: 0
+tss_pro_coord_invariant: 1
+
 
 # -----------------------------------------------------------------------------
 # 2. System Preparation / Makebox (felis/protocols/abfe/stage_makebox.py)

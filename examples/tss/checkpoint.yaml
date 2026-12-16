@@ -1,0 +1,18 @@
+# Timing/resume overlay for an otherwise complete direct TSS configuration.
+# Supply the system, coordinates, lambda schedule and TSS windows separately.
+openmm:
+  # MD steps, exactly the same unit as in HREMD; not a count of updates.
+  checkpoint_interval: 125000
+  # True: resume compatible saved state, or start if no output exists.
+  # False: require fresh output for this directory/stem; never delete old data.
+  resume: true
+
+integrator:
+  # One TSS update advances each replica by this many MD steps.
+  nstep_per_snapshot: 2500
+  # Number of updates: 200 * 2500 = 500000 MD steps per replica.
+  nsnapshots: 200
+
+# 125000 / 2500 = 50 updates between periodic checkpoints.
+# The configured DCD interval is 125000 MD steps as well.
+# Both intervals must be positive integers, with exact divisibility.

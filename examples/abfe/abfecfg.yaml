@@ -13,6 +13,13 @@ md_integrator_hmr: 3.0
 md_integrator_dt_ps: 0.004
 md_exchange_interval: 100
 md_traj_interval: 125000
+# MD steps, not an update count. TSS requires a positive multiple of md_traj_interval.
+# With the values here, TSS would checkpoint every 1 update (125000 / 125000).
+# Recommended TSS timing: set md_traj_interval to 2500 and keep this at 125000,
+# giving 50 updates per checkpoint. Do not set md_checkpoint_interval to 50.
+# At the 0.004 ps timestep above, also set md_sol_nsnapshots and
+# md_pro_nsnapshots to 500 to retain 5 ns per replica per leg:
+# 500 updates * 2500 steps/update * 0.004 ps/step = 5000 ps.
 md_checkpoint_interval: 125000
 md_sol_nsnapshots: 10
 md_pro_nsnapshots: 10
@@ -20,10 +27,16 @@ md_pro_nsnapshots: 10
 md_boresch_nsnapshots: 300
 md_boresch_traj_interval: 2500
 
+# Optional TSS production sampler (see ../tss/README.md). The default is HREMD.
+# TSS derives the checkpoint update cadence inside the protocol, not here.
+# TSS requires both rmc_enable and rmc_use_omm_shadow_context to be false.
+tss_enable: 0
+
 # RelocationMC enhanced water sampling (enabled by default). This is applied
 # only to the protein/sysB leg and requires the CUDA-enabled
 # PerturbNonbondedPlugin and RelocationMCPlugin to be installed. Set
-# rmc_enable: false if running without RelocationMCPlugin.
+# both rmc_enable and rmc_use_omm_shadow_context to false if running without
+# RelocationMCPlugin.
 # Default CuPO + NVIDIA dynamics backend (for OpenMM-native / CUDA 12 runs
 # without CuPO, use recipes/openmm_native_abfe.yaml or set
 # perturb_nonbonded_backend: omm, dynamics_backend: openmm,

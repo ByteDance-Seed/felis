@@ -1253,6 +1253,9 @@ def test_replica_simulation_respects_rextkv_platform_and_precision(tmp_path, mon
 
 
 def test_openmm_get_integrator_rejects_em_only_integrators_in_production():
+    from openmm import BrownianIntegrator
+
+    from felis.utils.omm.fire2_minimizer import FIRE2Integrator
     import felis.utils.omm.omm_system as omm_system
 
     for name in ("BrownianIntegrator", "FIRE2"):
@@ -1268,13 +1271,13 @@ def test_openmm_get_integrator_rejects_em_only_integrators_in_production():
     gk_brownian.openmm.dynamics_backend = "openmm"
     gk_brownian.integrator.minimize = 3
     gk_brownian.integrator.name = "BrownianIntegrator"
-    assert isinstance(omm_system.get_integrator(gk_brownian), omm_system.BrownianIntegrator)
+    assert isinstance(omm_system.get_integrator(gk_brownian), BrownianIntegrator)
 
     gk_fire2 = GlobalKeys()
     gk_fire2.openmm.dynamics_backend = "openmm"
     gk_fire2.integrator.minimize = 4
     gk_fire2.integrator.name = "FIRE2"
-    assert isinstance(omm_system.get_integrator(gk_fire2), omm_system.FIRE2Integrator)
+    assert isinstance(omm_system.get_integrator(gk_fire2), FIRE2Integrator)
 
 
 def test_relocation_mc_rejects_mismatched_temperature_at_global_keys_layer():

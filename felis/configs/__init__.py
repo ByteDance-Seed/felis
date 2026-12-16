@@ -14,6 +14,7 @@ from .global_keys import GKRelocationMC
 from .global_keys import GlobalKeys
 from .global_keys_option_enums import IntegratorNameOption
 from .global_keys_option_enums import MinimizeRelaxOption
+from .global_keys_tss import GKTss
 
 __all__ = [
     "dump_config",
@@ -26,6 +27,7 @@ __all__ = [
     "GKOpenMM",
     "GKPosres",
     "GKRelocationMC",
+    "GKTss",
     "GlobalKeys",
     "IntegratorNameOption",
     "MinimizeRelaxOption",

@@ -35,34 +35,52 @@ class ABStageExecution_post_analysis_v2(ABStageExecutionBase):
 
         os.makedirs(job_context.analysis_dir, exist_ok=True)
 
-        sysA_records_file = os.path.join(job_context.trj_dir, "a0_hremd", "records.sqlite")
-        sysB_records_file = os.path.join(job_context.trj_dir, "b0_hremd", "records.sqlite")
+        if self._acfg.tss_enable:
+            for stem, result_name in (("a", "sysA_free_energy.json"), ("b", "sysB_free_energy.json")):
+                cmd = [
+                    "python3",
+                    "-m",
+                    "felis.app.stats.tss",
+                    "--trj",
+                    job_context.trj_dir,
+                    "--stem",
+                    stem,
+                    "--outdir",
+                    job_context.analysis_dir,
+                    "--result-json",
+                    os.path.join(job_context.analysis_dir, result_name),
+                ]
+                if job_context.run_one_call(cmd) != 0:
+                    raise RuntimeError(f"TSS {stem} analysis failed")
+        else:
+            sysA_records_file = os.path.join(job_context.trj_dir, "a0_hremd", "records.sqlite")
+            sysB_records_file = os.path.join(job_context.trj_dir, "b0_hremd", "records.sqlite")
 
-        sysA_records, sysA_metadata = read_records(
-            sysA_records_file,
-            include_metadata=True,
-        )
-        if not sysA_records:
-            raise FileNotFoundError(f"No HREMD energy records found in {sysA_records_file}")
-        generate_post_analysis_figures(
-            energy_records=sysA_records,
-            metadata=sysA_metadata,
-            analysis_dir=job_context.analysis_dir,
-            prefix="sysA",
-        )
+            sysA_records, sysA_metadata = read_records(
+                sysA_records_file,
+                include_metadata=True,
+            )
+            if not sysA_records:
+                raise FileNotFoundError(f"No HREMD energy records found in {sysA_records_file}")
+            generate_post_analysis_figures(
+                energy_records=sysA_records,
+                metadata=sysA_metadata,
+                analysis_dir=job_context.analysis_dir,
+                prefix="sysA",
+            )
 
-        sysB_records, sysB_metadata = read_records(
-            sysB_records_file,
-            include_metadata=True,
-        )
-        if not sysB_records:
-            raise FileNotFoundError(f"No HREMD energy records found in {sysB_records_file}")
-        generate_post_analysis_figures(
-            energy_records=sysB_records,
-            metadata=sysB_metadata,
-            analysis_dir=job_context.analysis_dir,
-            prefix="sysB",
-        )
+            sysB_records, sysB_metadata = read_records(
+                sysB_records_file,
+                include_metadata=True,
+            )
+            if not sysB_records:
+                raise FileNotFoundError(f"No HREMD energy records found in {sysB_records_file}")
+            generate_post_analysis_figures(
+                energy_records=sysB_records,
+                metadata=sysB_metadata,
+                analysis_dir=job_context.analysis_dir,
+                prefix="sysB",
+            )
 
         calc_restraints(
             boresch_cfg_json=f"{job_context.prepare_dir}/{BORESCH_CFG_JSON}",
