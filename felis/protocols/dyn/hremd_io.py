@@ -472,8 +472,8 @@ def _prepare_run_manifest(
             conn.execute("DELETE FROM hremd_run_manifest")
             conn.execute(
                 "INSERT INTO hremd_run_manifest (id, format, signature, manifest_json) "
-                "VALUES (1, 1, ?, ?)",
-                (signature, _canonical_json(manifest)),
+                "VALUES (1, ?, ?, ?)",
+                (int(manifest.get("format", 1)), signature, _canonical_json(manifest)),
             )
         return signature
 
@@ -486,8 +486,8 @@ def _prepare_run_manifest(
         with conn:
             conn.execute(
                 "INSERT INTO hremd_run_manifest (id, format, signature, manifest_json) "
-                "VALUES (1, 1, ?, ?)",
-                (signature, _canonical_json(manifest)),
+                "VALUES (1, ?, ?, ?)",
+                (int(manifest.get("format", 1)), signature, _canonical_json(manifest)),
             )
         return signature
 

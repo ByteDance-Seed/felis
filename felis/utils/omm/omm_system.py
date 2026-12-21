@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 from typing import cast, Optional
 
-from openmm import BrownianIntegrator
 from openmm import CMMotionRemover
 from openmm import CustomBondForce
 from openmm import CustomCompoundBondForce
@@ -17,8 +16,6 @@ from openmm import CustomNonbondedForce
 from openmm import CustomTorsionForce
 from openmm import Discrete1DFunction
 from openmm import Force
-from openmm import Integrator
-from openmm import LangevinMiddleIntegrator
 from openmm import MonteCarloBarostat
 from openmm import NonbondedForce
 from openmm import PeriodicTorsionForce
@@ -37,9 +34,9 @@ from bytemol.core import Molecule
 from bytemol.core import MoleculeGraph
 from bytemol.toolkit.system_builder.system_builder_tools import get_num_alchemwat
 from felis.configs import GlobalKeys
-from felis.configs import IntegratorNameOption
 from felis.configs import MinimizeRelaxOption
-from felis.utils.omm.fire2_minimizer import FIRE2Integrator
+from felis.utils.omm.omm_integrator import get_integrator
+from felis.utils.omm.omm_integrator import get_nvidia_plugin as _get_nvidia_dynamics
 
 logger = logging.getLogger(__name__)
 
@@ -1163,13 +1160,6 @@ def _add_relocation_mc_force(osys: System, gk: GlobalKeys) -> None:
 ########################################
 
 
-def _get_nvidia_dynamics():
-    # Import only for an explicitly selected backend; no silent stock fallback.
-    import nv_openmm_plugin as nv
-    nv._load()
-    return nv
-
-
 def _add_monte_carlo_barostat(osys: System, gk: GlobalKeys) -> None:
     itg = gk.integrator
     if not itg.npt or MinimizeRelaxOption(itg.minimize) != MinimizeRelaxOption.none:
@@ -1299,55 +1289,6 @@ def get_system_topology(gk: GlobalKeys, enable_perturb_nonbonded: bool = False,
         osys.addForce(CMMotionRemover())
     # NV LangevinMiddle removes COM itself, at the same every-step frequency.
     return osys, otop
-
-
-def get_integrator(gk: GlobalKeys) -> Integrator:
-    itg = gk.integrator
-    name = itg.name
-    dt_ps = itg.dt_ps
-    randomseed = itg.randomseed
-    if gk.openmm.dynamics_backend == "nvidia":
-        if IntegratorNameOption(name) != IntegratorNameOption.LangevinMiddleIntegrator:
-            raise ValueError("NVIDIA dynamics currently require LangevinMiddleIntegrator")
-        nv = _get_nvidia_dynamics()
-        oitg = nv.LangevinMiddleIntegrator(
-            itg.targetT_K * unit.kelvin,
-            itg.friction_1_ps / unit.picosecond,
-            dt_ps * unit.picosecond,
-            comFrequency=1,
-            seed=randomseed,
-        )
-        oitg.setConstraintTolerance(itg.constraint_tol)
-        logger.info("NV LangevinMiddleIntegrator, COM removal every step")
-        return oitg
-    if (
-        MinimizeRelaxOption(itg.minimize) == MinimizeRelaxOption.none
-        and IntegratorNameOption(name) != IntegratorNameOption.LangevinMiddleIntegrator
-    ):
-        raise ValueError(
-            "Production MD requires LangevinMiddleIntegrator; "
-            "BrownianIntegrator and FIRE2 are restricted to minimization/relaxation "
-            "(integrator.minimize=3 or 4)"
-        )
-    if IntegratorNameOption(name) == IntegratorNameOption.LangevinMiddleIntegrator:
-        targetT_K = itg.targetT_K
-        friction_1_ps = itg.friction_1_ps
-        oitg: Integrator = LangevinMiddleIntegrator(targetT_K, friction_1_ps, dt_ps)
-        oitg.setConstraintTolerance(itg.constraint_tol)
-        oitg.setRandomNumberSeed(randomseed)
-        return oitg
-    elif IntegratorNameOption(name) == IntegratorNameOption.BrownianIntegrator:
-        targetT_K = 10.0
-        friction_1_ps = 1000.
-        dt_ps = 0.0001
-        oitg: Integrator = BrownianIntegrator(targetT_K, friction_1_ps, dt_ps)
-        return oitg
-    elif IntegratorNameOption(name) == IntegratorNameOption.FIRE2:
-        dt_start = 0.01 * unit.femtosecond
-        dt_max = 0.5 * unit.femtosecond
-        oitg: Integrator = FIRE2Integrator(dt_start, dt_max)
-        return oitg
-    raise NotImplementedError(name)
 
 
 def get_simulation(gk: GlobalKeys) -> Simulation:

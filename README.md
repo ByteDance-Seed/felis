@@ -31,6 +31,26 @@
 Felis (Free Energy of Ligand-protein InteractionS) is a source-available toolkit for automated and scalable protein-ligand absolute binding free energy (ABFE) calculations. It is designed for high-throughput structure-based drug discovery and supports a practical ABFE workflow without the scaffold constraints of RBFE methods.
 
 
+## What's new in v0.3.0
+
+- **Optional Times Square Sampling (TSS)** for both ABFE production legs,
+  with multiprocessing workers, per-window/global free-energy estimators,
+  SQLite state storage, replica checkpoints, and a standalone analysis CLI.
+  HREMD remains the default (`tss_enable: 0`).
+- **Safer restart handling:** TSS validates checkpoint compatibility and uses
+  MD-step checkpoint intervals; HREMD records the actual manifest version in
+  SQLite and preserves compatibility with existing version-3 JSON manifests
+  whose SQL version field was previously written as `1`.
+- **Compatible analysis outputs:** new runs write
+  `analysis/boresch_restraints_correction.tsv`. The run-summary command still
+  reads historical `R_fe_table.tsv` files when the new file is absent.
+- **Final release metadata:** the Python package version is `0.3.0`. The
+  previously introduced CuPO/OpenMM backend selection, NVIDIA dynamics,
+  RelocationMC, OPC3 water support, and stage-grouped TOML recipes are retained.
+
+See the [v0.3.0 release-note draft](docs/release-notes-v0.3.0.md) for the full
+release scope, migration caveats, build checklist, and validation status.
+
 ## Getting started
 ### Prerequisites
 * Python version >= 3.11, < 3.13
@@ -43,7 +63,7 @@ Felis (Free Energy of Ligand-protein InteractionS) is a source-available toolkit
 
 | Component | Version |
 | --- | --- |
-| FELIS | 0.3.0rc0 |
+| FELIS | 0.3.0 |
 | PerturbNonbondedPlugin | 0.2.0 (CuPO required) |
 | RelocationMCPlugin | 0.2.0 (CuPO required) |
 | OpenMM | >= 8.3 |
@@ -178,10 +198,72 @@ The script prepares input files from `pl_bfe_dataset` and runs the full ABFE wor
 The example configuration uses the default CuPO + NVIDIA dynamics backend and
 enables RelocationMC by default (`rmc_enable: true`), which applies only to the
 protein/sysB leg and requires `RelocationMCPlugin` and `nv_openmm_plugin` to be
-installed (set `rmc_enable: false` to run without RelocationMC). To run against
-the stock OpenMM reference Hamiltonian instead of CuPO/NVIDIA dynamics, use
+installed (set `rmc_enable: false` and `rmc_use_omm_shadow_context: false` to
+run without RelocationMC). To run against the stock OpenMM reference
+Hamiltonian instead of CuPO/NVIDIA dynamics, use
 `recipes/openmm_native_abfe.toml` (or set `perturb_nonbonded_backend: omm`,
 `dynamics_backend: openmm`, `rmc_use_omm_shadow_context: false`).
+
+### TSS checkpoint and resume settings
+
+Set `tss_enable: 1` to use TSS for the ABFE production legs; keep
+`rmc_enable: false` and `rmc_use_omm_shadow_context: false` because TSS with
+RelocationMC is not supported.
+`md_checkpoint_interval` remains a number of **MD steps**, just as for HREMD.
+TSS validates that it is a positive multiple of `md_traj_interval` and derives
+the update cadence internally. For example, `125000` checkpoint steps and
+`2500` steps per update mean a checkpoint every `50` updates. Do not put `50`
+in the checkpoint setting. The configured DCD interval uses the same MD-step
+units.
+
+For direct TSS runs, use `openmm.checkpoint_interval` and `openmm.resume` in
+the simulation config. With `resume: false`, existing database, replica
+checkpoint or trajectory output for the selected directory/stem causes an
+error; TSS does not delete it or resume it silently. Checkpoint compatibility
+metadata now uses version 2; legacy version-1 records are rejected rather
+than reinterpreted with the new interval units.
+
+The ABFE TSS window presets support 24, 32, 80, and 96 lambda states.
+`tss_sol_coord_invariant` defaults to `0` and `tss_pro_coord_invariant` to `1`.
+For an existing YAML ABFE input, a 5 ns-per-replica production example is:
+
+```yaml
+tss_enable: 1
+rmc_enable: false
+rmc_use_omm_shadow_context: false
+md_integrator_dt_ps: 0.004
+md_traj_interval: 2500
+md_checkpoint_interval: 125000
+md_sol_nsnapshots: 500
+md_pro_nsnapshots: 500
+```
+
+This is an overlay, not a complete input: retain the required receptor,
+ligand, topology, and other simulation settings. It runs 500 updates of
+2500 MD steps at 0.004 ps per step, with checkpoints every 50 updates.
+
+See [the TSS configuration example](examples/tss/README.md) for equivalent
+`--cfg` and `--tkv` settings, resume behavior and legacy-checkpoint handling.
+
+### Analysis output compatibility
+
+Both production samplers feed the existing ABFE run-summary workflow:
+
+```bash
+python -m felis.app.stats.dg_group_one_run --dir output_dir
+```
+
+This writes `output_dir/_abfe.tsv`. The per-leg
+`analysis/sysA_free_energy.json` and `analysis/sysB_free_energy.json` contain
+`Delta_f` and `dDelta_f` in kJ/mol; the Boresch correction table is in kcal/mol.
+The combined summary retains its existing kcal/mol units and sign convention.
+
+The correction writer now uses `boresch_restraints_correction.tsv`. The
+summary reader accepts the legacy `R_fe_table.tsv` **only if the new file is
+absent**; when both exist, the new file takes precedence. An empty or corrupt
+new table is not silently replaced by the legacy table. Existing results do
+not need to be renamed. This filename compatibility does not imply that
+HREMD and TSS checkpoints are interchangeable.
 
 ## License
 - FELIS-owned code and documentation are licensed under the [Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/), except where a file or directory states otherwise.

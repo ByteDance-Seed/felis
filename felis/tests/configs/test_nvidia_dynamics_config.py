@@ -8,6 +8,7 @@ import pytest
 from openmm import unit
 
 from felis.configs import GlobalKeys
+from felis.utils.omm import omm_integrator
 from felis.utils.omm import omm_system
 
 
@@ -39,7 +40,7 @@ def test_nvidia_integrator_receives_matching_units_seed_and_com_frequency(monkey
                      friction=friction.value_in_unit(unit.picosecond**-1),
                      timestep=timestep.value_in_unit(unit.picosecond), **kwargs)
         return Integrator()
-    monkeypatch.setattr(omm_system, "_get_nvidia_dynamics", lambda: SimpleNamespace(LangevinMiddleIntegrator=make))
+    monkeypatch.setattr(omm_integrator, "get_nvidia_plugin", lambda: SimpleNamespace(LangevinMiddleIntegrator=make))
     g = GlobalKeys()
     g.openmm.dynamics_backend = "nvidia"
     g.integrator.dt_ps = 0.004

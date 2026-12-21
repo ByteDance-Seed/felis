@@ -117,6 +117,11 @@ class ABFEInputConfig:
     stages: list[str] = field(default_factory=lambda: ["all"])
     env_list: list[str] = field(default_factory=list)
 
+    # TSS
+    tss_enable: int = 0
+    tss_sol_coord_invariant: int = 0
+    tss_pro_coord_invariant: int = 1
+
     # System preparation / makebox
     water_model: str = "tip3p"
     pro_ionic_strength: float = 0.0
@@ -517,6 +522,8 @@ class ABFEInputConfig:
             raise ValueError("md_checkpoint_interval must be a multiple of md_exchange_interval")
         if self.md_checkpoint_interval < self.md_traj_interval:
             raise ValueError("md_checkpoint_interval must be >= md_traj_interval")
+        if self.tss_enable and self.md_checkpoint_interval % self.md_traj_interval != 0:
+            raise ValueError("md_checkpoint_interval must be a multiple of md_traj_interval when TSS is enabled")
         if self.hremd_exchange_strategy not in ("neighbor",):
             raise ValueError(
                 f"hremd_exchange_strategy must be 'neighbor'; got {self.hremd_exchange_strategy!r}"

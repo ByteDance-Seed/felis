@@ -28,6 +28,7 @@ from typing import Any, Type
 from ._config_tools import load_config
 from .global_keys_option_enums import IntegratorNameOption
 from .global_keys_option_enums import MinimizeRelaxOption
+from .global_keys_tss import GKTss
 
 
 def _resolve_path(path) -> str:
@@ -282,10 +283,12 @@ class GKOpenMM:
         platform: Computation platform ("CUDA", "CPU", or "Reference"). Default is "CUDA".
         precision: Numerical precision for CUDA platform ("mixed" or "double"). Default is "mixed".
         params_ecosystem: Parameter file format (currently only "gromacs"). Default is "gromacs".
-        checkpoint_interval: Steps between checkpoint writes. Default is 125000.
+        checkpoint_interval: MD steps between checkpoint writes. Default is 125000.
+            TSS requires a multiple of integrator.nstep_per_snapshot (MD steps per update).
         exchange_interval: Steps between HREMD exchange attempts. Default is 100.
         tmp_directory: Local temporary directory under /tmp for CUDA kernel compilation.
-        resume: Resume HREMD from saved checkpoints when present. Default is True.
+        resume: Resume from saved checkpoints when present. Default is True.
+            TSS rejects existing run outputs when this is False, without deleting them.
         nonbonded_cutoff_nm: Nonbonded cutoff distance in nm. Default is 1.0.
         ewald_error_tolerance: PME Ewald error tolerance. Default is 0.0005.
         dispersion_correction: Whether to enable long-range LJ dispersion correction. Default is True.
@@ -468,6 +471,7 @@ class GlobalKeys:
         boresch: Boresch restraints configuration (GKBoresch).
         ab: Alchemical binding settings (GKAB).
         openmm: OpenMM platform configuration (GKOpenMM).
+        tss: Times Square Sampling settings (GKTss).
         relocation_mc: RelocationMC water enhanced sampling settings (GKRelocationMC).
     """
 
@@ -478,6 +482,7 @@ class GlobalKeys:
     boresch: GKBoresch = field(default_factory=lambda: GKBoresch())
     ab: GKAB = field(default_factory=lambda: GKAB())
     openmm: GKOpenMM = field(default_factory=lambda: GKOpenMM())
+    tss: GKTss = field(default_factory=lambda: GKTss())
     relocation_mc: GKRelocationMC = field(default_factory=lambda: GKRelocationMC())
 
     def __str__(self) -> str:

@@ -757,8 +757,9 @@ def test_stage_post_analysis_and_calc_restraints_forward_temperature(tmp_path, m
     out_310.mkdir()
     main_fe_restraints.calc_restraints(str(boresch_json), str(out_298))
     main_fe_restraints.calc_restraints(str(boresch_json), str(out_310), temperature_K=310.0)
-    dg_298 = float((out_298 / "R_fe_table.tsv").read_text().splitlines()[1].split("\t")[2])
-    dg_310 = float((out_310 / "R_fe_table.tsv").read_text().splitlines()[1].split("\t")[2])
+    dg_298 = float((out_298 / "boresch_restraints_correction.tsv").read_text().splitlines()[1].split("\t")[2])
+    dg_310 = float((out_310 / "boresch_restraints_correction.tsv").read_text().splitlines()[1].split("\t")[2])
+    assert not (out_298 / "R_fe_table.tsv").exists()
     assert dg_298 != dg_310
 
     # Verify stage_post_analysis passes acfg.md_temperature_K to calc_restraints.
@@ -1253,6 +1254,9 @@ def test_replica_simulation_respects_rextkv_platform_and_precision(tmp_path, mon
 
 
 def test_openmm_get_integrator_rejects_em_only_integrators_in_production():
+    from openmm import BrownianIntegrator
+
+    from felis.utils.omm.fire2_minimizer import FIRE2Integrator
     import felis.utils.omm.omm_system as omm_system
 
     for name in ("BrownianIntegrator", "FIRE2"):
@@ -1268,13 +1272,13 @@ def test_openmm_get_integrator_rejects_em_only_integrators_in_production():
     gk_brownian.openmm.dynamics_backend = "openmm"
     gk_brownian.integrator.minimize = 3
     gk_brownian.integrator.name = "BrownianIntegrator"
-    assert isinstance(omm_system.get_integrator(gk_brownian), omm_system.BrownianIntegrator)
+    assert isinstance(omm_system.get_integrator(gk_brownian), BrownianIntegrator)
 
     gk_fire2 = GlobalKeys()
     gk_fire2.openmm.dynamics_backend = "openmm"
     gk_fire2.integrator.minimize = 4
     gk_fire2.integrator.name = "FIRE2"
-    assert isinstance(omm_system.get_integrator(gk_fire2), omm_system.FIRE2Integrator)
+    assert isinstance(omm_system.get_integrator(gk_fire2), FIRE2Integrator)
 
 
 def test_relocation_mc_rejects_mismatched_temperature_at_global_keys_layer():
