@@ -757,8 +757,9 @@ def test_stage_post_analysis_and_calc_restraints_forward_temperature(tmp_path, m
     out_310.mkdir()
     main_fe_restraints.calc_restraints(str(boresch_json), str(out_298))
     main_fe_restraints.calc_restraints(str(boresch_json), str(out_310), temperature_K=310.0)
-    dg_298 = float((out_298 / "R_fe_table.tsv").read_text().splitlines()[1].split("\t")[2])
-    dg_310 = float((out_310 / "R_fe_table.tsv").read_text().splitlines()[1].split("\t")[2])
+    dg_298 = float((out_298 / "boresch_restraints_correction.tsv").read_text().splitlines()[1].split("\t")[2])
+    dg_310 = float((out_310 / "boresch_restraints_correction.tsv").read_text().splitlines()[1].split("\t")[2])
+    assert not (out_298 / "R_fe_table.tsv").exists()
     assert dg_298 != dg_310
 
     # Verify stage_post_analysis passes acfg.md_temperature_K to calc_restraints.

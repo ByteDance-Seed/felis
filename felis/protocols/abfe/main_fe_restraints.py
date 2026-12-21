@@ -33,5 +33,5 @@ def calc_restraints(
     df["dG(F+B)"] = [0.0]
     df["MBAR"] = [f"{correction_kcal:.4f}"]
 
-    csv_out = f"{outdir}/R_fe_table.tsv"
+    csv_out = f"{outdir}/boresch_restraints_correction.tsv"
     df.to_csv(csv_out, sep="\t", index=False)

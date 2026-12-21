@@ -12,7 +12,7 @@ FILE_OUT = "_abfe.tsv"
 def read_analysis_results(analysis_dir: str, ligand_name: str):
     sysA_results_file = os.path.join(analysis_dir, "sysA_free_energy.json")
     sysB_results_file = os.path.join(analysis_dir, "sysB_free_energy.json")
-    R_fe_file = os.path.join(analysis_dir, "R_fe_table.tsv")
+    R_fe_file = os.path.join(analysis_dir, "boresch_restraints_correction.tsv")
 
     if not Path(sysA_results_file).is_file() or not Path(sysB_results_file).is_file() or not Path(R_fe_file).is_file():
         print(f"Warning: {sysA_results_file}, {sysB_results_file}, {R_fe_file} do not exist in {analysis_dir}")

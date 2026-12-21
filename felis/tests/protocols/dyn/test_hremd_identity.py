@@ -4,6 +4,7 @@
 """Compatibility identity is not checkpoint RNG state."""
 
 import hashlib
+import json
 
 import numpy as np
 import openmm as mm
@@ -132,17 +133,53 @@ def test_legacy_hash_only_manifest_refused_even_without_checkpoint(tmp_path):
         conn.close()
 
 
-def test_uncommitted_checkpoint_is_not_used_as_rng_or_identity_evidence(tmp_path):
-    checkpoint = io._checkpoint_path(tmp_path, 0, 0)
-    checkpoint.parent.mkdir()
-    checkpoint.write_bytes(b"incomplete checkpoint from interrupted first generation")
+@pytest.mark.parametrize("has_manifest", [False, True])
+def test_uncommitted_checkpoint_is_not_used_as_rng_or_identity_evidence(tmp_path, has_manifest):
     conn = io._open_records_db(tmp_path / "records.sqlite")
     try:
-        requested = io._build_run_manifest([_manifest_replica(0, 456)], **_manifest_kwargs())
-        io._prepare_run_manifest(conn, tmp_path, requested, resume=False)
+        if has_manifest:
+            original = io._build_run_manifest([_manifest_replica(0, 123)], **_manifest_kwargs())
+            io._prepare_run_manifest(conn, tmp_path, original, resume=False)
+        checkpoint = io._checkpoint_path(tmp_path, 0, 0)
+        checkpoint.parent.mkdir()
+        checkpoint.write_bytes(b"incomplete checkpoint from interrupted first generation")
         before = checkpoint.read_bytes()
-        assert io._discover_resume_state(conn, tmp_path, 1, 250) is None
+        stored_rows = conn.execute("SELECT * FROM hremd_run_manifest").fetchall()
+        requested = io._build_run_manifest([_manifest_replica(0, 456)], **_manifest_kwargs())
+        if has_manifest:
+            io._prepare_run_manifest(conn, tmp_path, requested, resume=True)
+            assert io._discover_resume_state(conn, tmp_path, 1, 250) is None
+        else:
+            with pytest.raises(RuntimeError, match="no SQLite run manifest"):
+                io._prepare_run_manifest(conn, tmp_path, requested, resume=True)
+        assert conn.execute("SELECT * FROM hremd_run_manifest").fetchall() == stored_rows
         assert checkpoint.read_bytes() == before
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_new_manifest_sql_format_matches_json(tmp_path, resume):
+    requested = io._build_run_manifest([_manifest_replica(0, 123)], **_manifest_kwargs())
+    conn = io._open_records_db(tmp_path / "records.sqlite")
+    try:
+        io._prepare_run_manifest(conn, tmp_path, requested, resume=resume)
+        version, serialized = conn.execute("SELECT format, manifest_json FROM hremd_run_manifest").fetchone()
+        assert version == json.loads(serialized)["format"] == 3
+    finally:
+        conn.close()
+
+
+def test_previously_written_v3_with_sql_format_one_resumes_without_rewrite(tmp_path):
+    requested = io._build_run_manifest([_manifest_replica(0, 123)], **_manifest_kwargs())
+    conn = io._open_records_db(tmp_path / "records.sqlite")
+    try:
+        io._prepare_run_manifest(conn, tmp_path, requested, resume=False)
+        with conn:
+            conn.execute("UPDATE hremd_run_manifest SET format = 1")
+        before = conn.execute("SELECT * FROM hremd_run_manifest").fetchall()
+        io._prepare_run_manifest(conn, tmp_path, requested, resume=True)
+        assert conn.execute("SELECT * FROM hremd_run_manifest").fetchall() == before
     finally:
         conn.close()
 
