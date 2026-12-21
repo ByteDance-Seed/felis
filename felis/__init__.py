@@ -3,4 +3,4 @@
 
 """FELIS - Free Energy of Ligand-protein InteractionS."""
 
-__version__ = "0.3.0rc0"
+__version__ = "0.3.0"

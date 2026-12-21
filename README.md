@@ -43,7 +43,7 @@ Felis (Free Energy of Ligand-protein InteractionS) is a source-available toolkit
 
 | Component | Version |
 | --- | --- |
-| FELIS | 0.3.0rc0 |
+| FELIS | 0.3.0 |
 | PerturbNonbondedPlugin | 0.2.0 (CuPO required) |
 | RelocationMCPlugin | 0.2.0 (CuPO required) |
 | OpenMM | >= 8.3 |
